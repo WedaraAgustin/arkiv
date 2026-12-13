@@ -11,7 +11,7 @@ import {
   warningWindowDays, alertLevel, alertReason,
 } from '@/lib/alerts';
 
-type View = 'beranda' | 'dokumen' | 'upload' | 'kapal';
+type View = 'beranda' | 'dokumen' | 'upload' | 'kapal' | 'profil';
 type StatusFilter = '' | 'ALERT' | AlertStatus;
 
 const STATUS_LABEL: Record<AlertStatus, string> = {
@@ -72,6 +72,8 @@ const ICONS = {
   chev: 'm9 6 6 6-6 6',
   shield: 'M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10zM9 11.5l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
+  user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  x: 'M18 6 6 18M6 6l12 12',
 };
 
 function Ring({ pct, color, size = 64, children }: {
@@ -98,6 +100,20 @@ function daysShort(days: number): { big: string; small: string } {
   return { big: String(days), small: 'hari lagi' };
 }
 
+const READ_ALERTS_KEY = 'arkiv-read-alerts';
+function alertKey(doc: DocumentWithStatus): string {
+  return `${doc.id}:${doc.status}`;
+}
+function loadReadAlerts(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(READ_ALERTS_KEY);
+    const arr = raw ? JSON.parse(raw) as unknown : [];
+    return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -111,6 +127,12 @@ export default function Home() {
   const [selectedDoc, setSelectedDoc] = useState<DocumentWithStatus | null>(null);
   const [shipFilter, setShipFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [readAlerts, setReadAlerts] = useState<Set<string>>(new Set());
+  const [justRead, setJustRead] = useState<Set<string>>(new Set());
+  const bellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { setReadAlerts(loadReadAlerts()); }, []);
 
   useEffect(() => {
     let supabase;
@@ -155,6 +177,42 @@ export default function Home() {
   }, [session, loadAll]);
 
   const alerts = useMemo(() => buildAlerts(docs), [docs]);
+  const unreadAlerts = useMemo(
+    () => alerts.filter((d) => !readAlerts.has(alertKey(d))),
+    [alerts, readAlerts],
+  );
+  const unreadCount = unreadAlerts.length;
+
+  function openNotifications() {
+    setJustRead(new Set(unreadAlerts.map(alertKey)));
+    setNotifOpen(true);
+    if (unreadAlerts.length > 0) {
+      const next = new Set(readAlerts);
+      unreadAlerts.forEach((d) => next.add(alertKey(d)));
+      setReadAlerts(next);
+      try {
+        window.localStorage.setItem(READ_ALERTS_KEY, JSON.stringify(Array.from(next)));
+      } catch { /* penyimpanan penuh/diblokir: badge tetap hilang sesi ini */ }
+    }
+  }
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setNotifOpen(false);
+    }
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [notifOpen]);
 
   if (authLoading) {
     return <main className="loading-screen">Memuat ARKIV…</main>;
@@ -180,6 +238,7 @@ export default function Home() {
     { view: 'beranda', label: 'Beranda', icon: ICONS.home },
     { view: 'dokumen', label: 'Dokumen', icon: ICONS.doc },
     { view: 'kapal', label: 'Kapal', icon: ICONS.ship },
+    { view: 'profil', label: 'Profile', icon: ICONS.user },
   ];
 
   return (
@@ -195,9 +254,9 @@ export default function Home() {
                 className={view === item.view ? 'active' : ''}
                 onClick={() => setView(item.view)}>
                 {item.label}
-                {item.view === 'beranda' && alerts.length > 0 && (
-                  <span className="nav-badge" aria-label={`${alerts.length} alert`}>
-                    {alerts.length}
+                {item.view === 'beranda' && unreadCount > 0 && (
+                  <span className="nav-badge" aria-label={`${unreadCount} notifikasi belum dibaca`}>
+                    {unreadCount}
                   </span>
                 )}
               </button>
@@ -207,15 +266,64 @@ export default function Home() {
             <button type="button" className="btn-upload-top" onClick={() => setView('upload')}>
               <Ico d={ICONS.upload} size={18} /> Upload Excel
             </button>
-            <button type="button" className="alert-bell" onClick={goAlerts}
-              aria-label={alerts.length > 0
-                ? `Lihat ${alerts.length} alert kedaluwarsa` : 'Tidak ada alert'}>
-              <Ico d={ICONS.bell} />
-              {alerts.length > 0 && <span className="bell-badge">{alerts.length}</span>}
-            </button>
-            <button type="button" className="btn-logout" onClick={handleLogout} aria-label="Keluar">
-              <Ico d={ICONS.logout} />
-            </button>
+            <div className="bell-wrap" ref={bellRef}>
+              <button type="button" className="alert-bell"
+                onClick={() => (notifOpen ? setNotifOpen(false) : openNotifications())}
+                aria-haspopup="dialog" aria-expanded={notifOpen}
+                aria-label={unreadCount > 0
+                  ? `Notifikasi, ${unreadCount} belum dibaca` : 'Notifikasi'}>
+                <Ico d={ICONS.bell} />
+                {unreadCount > 0 && <span className="bell-badge">{unreadCount}</span>}
+              </button>
+              {notifOpen && (
+                <div className="notif-pop" role="dialog" aria-label="Notifikasi">
+                  <div className="notif-head">
+                    <h3>Notifikasi</h3>
+                    <button type="button" className="notif-close" aria-label="Tutup notifikasi"
+                      onClick={() => setNotifOpen(false)}>
+                      <Ico d={ICONS.x} size={18} />
+                    </button>
+                  </div>
+                  {alerts.length === 0 ? (
+                    <p className="notif-empty">Tidak ada notifikasi.</p>
+                  ) : (
+                    <div className="notif-list">
+                      {alerts.map((doc) => {
+                        const level = alertLevel(doc) ?? 'warning';
+                        const ds = daysShort(doc.days_left);
+                        const fresh = justRead.has(alertKey(doc));
+                        return (
+                          <button key={doc.id} type="button"
+                            className={`notif-row${fresh ? ' fresh' : ''}`}
+                            onClick={() => { setNotifOpen(false); setSelectedDoc(doc); }}>
+                            <span className={`alert-ico ${level}`}><Ico d={ICONS.alert} size={18} /></span>
+                            <span className="notif-main">
+                              <b>{doc.jenis} — {doc.crew?.name ?? 'Tanpa nama'}</b>
+                              <span>
+                                {doc.crew?.ships?.name ?? 'Tanpa kapal'} ·{' '}
+                                {doc.days_left < 0
+                                  ? `lewat ${Math.abs(doc.days_left)} hari`
+                                  : doc.days_left === 0 ? 'habis hari ini'
+                                  : `${doc.days_left} hari lagi`}
+                                {' '}· habis {formatDate(doc.berlaku)}
+                              </span>
+                            </span>
+                            {fresh && <span className="notif-dot" aria-label="Baru" />}
+                            <span className="notif-days num">{ds.big}<small>{ds.small}</small></span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {alerts.length > 0 && (
+                    <button type="button" className="notif-all"
+                      onClick={() => { setNotifOpen(false); goAlerts(); }}>
+                      Lihat semua dokumen akan kadaluwarsa
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -250,6 +358,9 @@ export default function Home() {
             {view === 'upload' && (
               <UploadView onDone={() => { loadAll(); setView('beranda'); }} />
             )}
+            {view === 'profil' && (
+              <ProfileView session={session} onLogout={handleLogout} />
+            )}
             {view === 'kapal' && (
               <KapalView ships={ships} docs={docs} onDone={loadAll}
                 onShip={(id) => { setShipFilter(id); setView('dokumen'); }} />
@@ -262,7 +373,7 @@ export default function Home() {
         <button type="button" className={view === 'beranda' ? 'active' : ''}
           onClick={() => setView('beranda')}>
           <Ico d={ICONS.home} />Beranda
-          {alerts.length > 0 && <span className="bn-badge">{alerts.length}</span>}
+          {unreadCount > 0 && <span className="bn-badge">{unreadCount}</span>}
         </button>
         <button type="button" className={view === 'dokumen' ? 'active' : ''}
           onClick={() => setView('dokumen')}>
@@ -276,8 +387,9 @@ export default function Home() {
           onClick={() => setView('kapal')}>
           <Ico d={ICONS.ship} />Kapal
         </button>
-        <button type="button" onClick={handleLogout}>
-          <Ico d={ICONS.logout} />Keluar
+        <button type="button" className={view === 'profil' ? 'active' : ''}
+          onClick={() => setView('profil')}>
+          <Ico d={ICONS.user} />Profile
         </button>
       </nav>
 
@@ -288,6 +400,70 @@ export default function Home() {
           onDelete={() => { loadAll(); setSelectedDoc(null); }}
         />
       )}
+    </>
+  );
+}
+
+// ─── PROFILE ──────────────────────────────────────────────────────────────────
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('id-ID', {
+    day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function ProfileView({ session, onLogout }: {
+  session: Session; onLogout: () => void;
+}) {
+  const [user, setUser] = useState(session.user);
+  useEffect(() => {
+    let alive = true;
+    getBrowserSupabase().auth.getUser().then(({ data }) => {
+      if (alive && data.user) setUser(data.user);
+    }).catch(() => { /* pakai user dari sesi */ });
+    return () => { alive = false; };
+  }, []);
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const displayName = [meta.full_name, meta.name, meta.display_name]
+    .find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? 'Admin';
+  const rows: { label: string; value: string; mono?: boolean }[] = [
+    { label: 'Nama', value: displayName },
+    { label: 'Email', value: user.email ?? '—' },
+    { label: 'Peran', value: 'Admin' },
+    { label: 'ID user', value: user.id, mono: true },
+    { label: 'Akun dibuat', value: formatDateTime(user.created_at) },
+    { label: 'Terakhir login', value: formatDateTime(user.last_sign_in_at) },
+  ];
+  return (
+    <>
+      <div className="greet">
+        <div>
+          <h1>Profile</h1>
+        </div>
+      </div>
+      <section className="panel profile-card" aria-label="Informasi user">
+        <div className="profile-head">
+          <span className="profile-avatar"><Ico d={ICONS.user} size={28} /></span>
+          <span>
+            <h3>{displayName}</h3>
+            <p>{user.email ?? ''}</p>
+          </span>
+        </div>
+        <dl className="profile-rows">
+          {rows.map((r) => (
+            <div key={r.label} className="profile-row">
+              <dt>{r.label}</dt>
+              <dd className={r.mono ? 'mono' : undefined}>{r.value}</dd>
+            </div>
+          ))}
+        </dl>
+        <button type="button" className="btn-logout-profile" onClick={onLogout}>
+          <Ico d={ICONS.logout} size={19} /> Keluar
+        </button>
+      </section>
     </>
   );
 }
@@ -322,16 +498,11 @@ function LoginView({ configError }: { configError: string }) {
         <div className="logo">
           <span className="logo-mark"><AnchorIco size={22} /></span>ARKIV
         </div>
-        <h2>Dokumen kru, terpantau sebelum habis.</h2>
-        <p>
-          Paspor diperingatkan 6 bulan sebelum kedaluwarsa, dokumen lain
-          3 bulan sebelum kedaluwarsa.
-        </p>
         <form onSubmit={handleLogin}>
           <div>
             <label htmlFor="login-email">Email</label>
             <input id="login-email" type="email" required autoComplete="username"
-              placeholder="admin@perusahaan.id" value={email}
+              placeholder="Email" value={email}
               onChange={(e) => setEmail(e.target.value)} />
           </div>
           <div>
@@ -345,12 +516,6 @@ function LoginView({ configError }: { configError: string }) {
             {loading ? 'Memproses…' : 'Masuk'}
           </button>
         </form>
-        <svg className="waves" viewBox="0 0 400 40" fill="none" aria-hidden="true">
-          <path d="M0 20 Q 25 5 50 20 T 100 20 T 150 20 T 200 20 T 250 20 T 300 20 T 350 20 T 400 20"
-            stroke="#ffc21c" strokeWidth="2.5" />
-          <path d="M0 32 Q 25 17 50 32 T 100 32 T 150 32 T 200 32 T 250 32 T 300 32 T 350 32 T 400 32"
-            stroke="#0e6e8c" strokeWidth="2.5" />
-        </svg>
       </div>
     </main>
   );
@@ -470,10 +635,7 @@ function BerandaView({ docs, ships, totalDocs, loading, alerts, onSelect, onUplo
             <>
               <span className="kicker calm"><Ico d={ICONS.shield} size={15} /> Semua aman</span>
               <h2>Tidak ada dokumen yang perlu diurus</h2>
-              <p className="sub">
-                Paspor diperingatkan 6 bulan sebelum habis, dokumen lain
-                3 bulan sebelum habis. Saat ini tidak ada yang masuk jendela itu.
-              </p>
+              <p className="sub">Saat ini tidak ada yang masuk jendela peringatan.</p>
             </>
           )}
         </section>
@@ -608,10 +770,7 @@ function AlertCenter({ alerts, docsLoaded, totalDocs, loading, onSelect, onSeeAl
       <div className="sec-head">
         <div>
           <h2>Alert kedaluwarsa</h2>
-          <p>
-            Sudah lewat dan yang masuk jendela peringatan: paspor 6 bulan,
-            dokumen lain 3 bulan sebelum habis.
-          </p>
+          <p>Dokumen yang sudah lewat atau akan habis.</p>
         </div>
         {alerts.length > 10 && (
           <button type="button" className="clear-filter" onClick={onSeeAll}>
@@ -747,8 +906,6 @@ function DokumenView({ docs, ships, totalDocs, loading, onSelect, shipFilter, se
             {filtered.length} dari {docs.length} dokumen terpantau
             {totalDocs > docs.length
               ? ` (${docs.length} terdekat kadaluwarsa dari total ${totalDocs})` : ''}.
-            Filter &ldquo;Akan kadaluwarsa&rdquo; memakai jendela paspor 6 bulan,
-            dokumen lain 3 bulan.
           </p>
         </div>
       </div>
