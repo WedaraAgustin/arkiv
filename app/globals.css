@@ -486,3 +486,11 @@ tr.row-warn td{background:var(--warn-bg)}
   background:var(--expired-bg);color:#a52a26;font-weight:800;font-size:16px;
   padding:15px;border-radius:14px;min-height:54px;transition:transform .15s}
 .btn-logout-profile:hover{transform:translateY(-1px)}
+.profile-avatar{border-radius:50%}
+.avatar-img{object-fit:cover;display:block}
+.nav-avatar{flex:none;border-radius:50%;background:var(--safety);color:var(--safety-ink);
+  display:grid;place-items:center}
+.top-avatar{flex:none;border-radius:50%;display:grid;place-items:center;min-width:44px;min-height:44px}
+.profile-photo-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;
+  padding-top:18px;border-top:1px solid var(--line)}
+.profile-photo-actions .btn-ghost{flex:1;min-width:140px}

@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { Session } from '@supabase/supabase-js';
+import type { Session, User } from '@supabase/supabase-js';
 import { getBrowserSupabase } from '@/lib/supabase';
 import type {
   DocumentRow, DocumentWithStatus, Ship, UploadPreview, AlertStatus,
@@ -114,8 +114,72 @@ function loadReadAlerts(): Set<string> {
   }
 }
 
+// ─── User / avatar ────────────────────────────────────────────────────────────
+function metaString(user: User | null, keys: string[]): string {
+  const meta = (user?.user_metadata ?? {}) as Record<string, unknown>;
+  for (const k of keys) {
+    const v = meta[k];
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+  }
+  return '';
+}
+function displayNameOf(user: User | null): string {
+  return metaString(user, ['display_name', 'full_name', 'name']) || 'Admin';
+}
+function avatarOf(user: User | null): string {
+  const v = metaString(user, ['avatar_url']);
+  return v.startsWith('data:image/') || v.startsWith('https://') ? v : '';
+}
+function Avatar({ user, size = 56, className = 'profile-avatar' }: {
+  user: User | null; size?: number; className?: string;
+}) {
+  const src = avatarOf(user);
+  if (src) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img className={`${className} avatar-img`} src={src} alt="Foto profil"
+      width={size} height={size} />;
+  }
+  return (
+    <span className={className} style={{ width: size, height: size }}>
+      <Ico d={ICONS.user} size={Math.round(size * 0.5)} />
+    </span>
+  );
+}
+// Kompres foto di browser: crop tengah persegi, maks 256x256 JPEG,
+// kualitas diturunkan sampai data URL di bawah ~60KB (disimpan di user_metadata).
+async function compressAvatar(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('File gambar tidak bisa dibaca.'));
+      el.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    if (side === 0) throw new Error('File gambar tidak bisa dibaca.');
+    const sx = (img.naturalWidth - side) / 2;
+    const sy = (img.naturalHeight - side) / 2;
+    for (const size of [256, 192, 160]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Browser tidak mendukung pengolahan gambar.');
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      for (const q of [0.85, 0.75, 0.65, 0.55]) {
+        const dataUrl = canvas.toDataURL('image/jpeg', q);
+        if (dataUrl.length * 0.75 < 60_000) return dataUrl;
+      }
+    }
+    throw new Error('Foto terlalu besar setelah dikompres, coba foto lain.');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
   const [view, setView] = useState<View>('beranda');
@@ -145,10 +209,17 @@ export default function Home() {
     }
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
+      setUser(data.session?.user ?? null);
       setAuthLoading(false);
+      if (data.session) {
+        supabase.auth.getUser().then(({ data: u }) => {
+          if (u.user) setUser(u.user);
+        }).catch(() => { /* pakai user dari sesi */ });
+      }
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s);
+      setUser((prev) => (s ? (prev && prev.id === s.user.id ? prev : s.user) : null));
       setAuthLoading(false);
     });
     return () => sub.subscription.unsubscribe();
@@ -266,6 +337,10 @@ export default function Home() {
             <button type="button" className="btn-upload-top" onClick={() => setView('upload')}>
               <Ico d={ICONS.upload} size={18} /> Upload Excel
             </button>
+            <button type="button" className="top-avatar" aria-label="Profile"
+              onClick={() => setView('profil')}>
+              <Avatar user={user} size={38} className="nav-avatar" />
+            </button>
             <div className="bell-wrap" ref={bellRef}>
               <button type="button" className="alert-bell"
                 onClick={() => (notifOpen ? setNotifOpen(false) : openNotifications())}
@@ -341,6 +416,7 @@ export default function Home() {
           <>
             {view === 'beranda' && (
               <BerandaView
+                displayName={displayNameOf(user)}
                 docs={docs} ships={ships} totalDocs={totalDocs} loading={loading}
                 alerts={alerts} onSelect={setSelectedDoc}
                 onUpload={() => setView('upload')} onSeeAlerts={goAlerts}
@@ -359,7 +435,8 @@ export default function Home() {
               <UploadView onDone={() => { loadAll(); setView('beranda'); }} />
             )}
             {view === 'profil' && (
-              <ProfileView session={session} onLogout={handleLogout} />
+              <ProfileView user={user ?? session.user} onUserChange={setUser}
+                onLogout={handleLogout} />
             )}
             {view === 'kapal' && (
               <KapalView ships={ships} docs={docs} onDone={loadAll}
@@ -389,7 +466,7 @@ export default function Home() {
         </button>
         <button type="button" className={view === 'profil' ? 'active' : ''}
           onClick={() => setView('profil')}>
-          <Ico d={ICONS.user} />Profile
+          <Avatar user={user} size={24} className="nav-avatar" />Profile
         </button>
       </nav>
 
@@ -415,20 +492,131 @@ function formatDateTime(iso?: string | null): string {
   });
 }
 
-function ProfileView({ session, onLogout }: {
-  session: Session; onLogout: () => void;
+function ProfileView({ user, onUserChange, onLogout }: {
+  user: User; onUserChange: (u: User) => void; onLogout: () => void;
 }) {
-  const [user, setUser] = useState(session.user);
+  const displayName = displayNameOf(user);
+  const avatar = avatarOf(user);
+  const [name, setName] = useState(displayName === 'Admin' ? '' : displayName);
+  const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [photoMsg, setPhotoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [againPw, setAgainPw] = useState('');
+  const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+
   useEffect(() => {
-    let alive = true;
-    getBrowserSupabase().auth.getUser().then(({ data }) => {
-      if (alive && data.user) setUser(data.user);
-    }).catch(() => { /* pakai user dari sesi */ });
-    return () => { alive = false; };
-  }, []);
-  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-  const displayName = [meta.full_name, meta.name, meta.display_name]
-    .find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? 'Admin';
+    setName(displayName === 'Admin' ? '' : displayName);
+  }, [displayName]);
+
+  async function saveName(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNameMsg({ ok: false, text: 'Nama tidak boleh kosong.' });
+      return;
+    }
+    setNameBusy(true); setNameMsg(null);
+    try {
+      const { data, error } = await getBrowserSupabase().auth.updateUser({
+        data: { display_name: trimmed, full_name: trimmed },
+      });
+      if (error) throw error;
+      if (data.user) onUserChange(data.user);
+      setNameMsg({ ok: true, text: 'Nama berhasil diubah.' });
+    } catch (err) {
+      setNameMsg({ ok: false, text: err instanceof Error ? err.message : 'Gagal mengubah nama.' });
+    } finally { setNameBusy(false); }
+  }
+
+  async function pickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoMsg(null);
+    if (!file.type.startsWith('image/')) {
+      setPhotoMsg({ ok: false, text: 'File yang dipilih bukan gambar.' });
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setPhotoMsg({ ok: false, text: 'Foto terlalu besar, maksimal 8 MB.' });
+      return;
+    }
+    setPhotoBusy(true);
+    try {
+      const dataUrl = await compressAvatar(file);
+      setPhotoPreview(dataUrl);
+      const { data, error } = await getBrowserSupabase().auth.updateUser({
+        data: { avatar_url: dataUrl },
+      });
+      if (error) throw error;
+      if (data.user) onUserChange(data.user);
+      setPhotoMsg({ ok: true, text: 'Foto profil berhasil diubah.' });
+    } catch (err) {
+      setPhotoPreview('');
+      setPhotoMsg({ ok: false, text: err instanceof Error ? err.message : 'Gagal mengubah foto.' });
+    } finally { setPhotoBusy(false); }
+  }
+
+  async function removePhoto() {
+    setPhotoBusy(true); setPhotoMsg(null);
+    try {
+      const { data, error } = await getBrowserSupabase().auth.updateUser({
+        data: { avatar_url: null },
+      });
+      if (error) throw error;
+      if (data.user) onUserChange(data.user);
+      setPhotoPreview('');
+      setPhotoMsg({ ok: true, text: 'Foto profil dihapus.' });
+    } catch (err) {
+      setPhotoMsg({ ok: false, text: err instanceof Error ? err.message : 'Gagal menghapus foto.' });
+    } finally { setPhotoBusy(false); }
+  }
+
+  async function savePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwMsg(null);
+    if (newPw.length < 8) {
+      setPwMsg({ ok: false, text: 'Password baru minimal 8 karakter.' });
+      return;
+    }
+    if (newPw !== againPw) {
+      setPwMsg({ ok: false, text: 'Ulangan password baru tidak sama.' });
+      return;
+    }
+    if (newPw === curPw) {
+      setPwMsg({ ok: false, text: 'Password baru tidak boleh sama dengan password saat ini.' });
+      return;
+    }
+    if (!user.email) {
+      setPwMsg({ ok: false, text: 'Email user tidak ditemukan, tidak bisa verifikasi password.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const supabase = getBrowserSupabase();
+      const { error: verifyError } = await supabase.auth.signInWithPassword({
+        email: user.email, password: curPw,
+      });
+      if (verifyError) {
+        setPwMsg({ ok: false, text: 'Password saat ini salah.' });
+        return;
+      }
+      const { data, error } = await supabase.auth.updateUser({ password: newPw });
+      if (error) throw error;
+      if (data.user) onUserChange(data.user);
+      setCurPw(''); setNewPw(''); setAgainPw('');
+      setPwMsg({ ok: true, text: 'Password berhasil diubah. Pakai password baru saat login berikutnya.' });
+    } catch (err) {
+      setPwMsg({ ok: false, text: err instanceof Error ? err.message : 'Gagal mengubah password.' });
+    } finally { setPwBusy(false); }
+  }
+
   const rows: { label: string; value: string; mono?: boolean }[] = [
     { label: 'Nama', value: displayName },
     { label: 'Email', value: user.email ?? '—' },
@@ -437,6 +625,7 @@ function ProfileView({ session, onLogout }: {
     { label: 'Akun dibuat', value: formatDateTime(user.created_at) },
     { label: 'Terakhir login', value: formatDateTime(user.last_sign_in_at) },
   ];
+  const shownAvatar = photoPreview || avatar;
   return (
     <>
       <div className="greet">
@@ -446,7 +635,12 @@ function ProfileView({ session, onLogout }: {
       </div>
       <section className="panel profile-card" aria-label="Informasi user">
         <div className="profile-head">
-          <span className="profile-avatar"><Ico d={ICONS.user} size={28} /></span>
+          {shownAvatar ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img className="profile-avatar avatar-img" src={shownAvatar} alt="Foto profil" />
+          ) : (
+            <span className="profile-avatar"><Ico d={ICONS.user} size={28} /></span>
+          )}
           <span>
             <h3>{displayName}</h3>
             <p>{user.email ?? ''}</p>
@@ -460,6 +654,75 @@ function ProfileView({ session, onLogout }: {
             </div>
           ))}
         </dl>
+      </section>
+
+      <section className="panel profile-card" aria-label="Ubah nama dan foto">
+        <h3>Nama dan foto</h3>
+        <form onSubmit={saveName} style={{ marginTop: 14 }}>
+          <div className="form-group">
+            <label className="form-label" htmlFor="profile-name">Nama tampilan</label>
+            <input id="profile-name" className="form-input" type="text" maxLength={60}
+              autoComplete="name" placeholder="Nama" value={name}
+              onChange={(e) => setName(e.target.value)} />
+          </div>
+          {nameMsg && (
+            <p className={nameMsg.ok ? 'info-banner' : 'error-banner'} role="status">{nameMsg.text}</p>
+          )}
+          <button type="submit" className="btn-safety" disabled={nameBusy}>
+            {nameBusy ? 'Menyimpan…' : 'Simpan nama'}
+          </button>
+        </form>
+        <div className="profile-photo-actions">
+          <input ref={fileRef} type="file" accept="image/*" hidden
+            aria-label="Pilih foto profil" onChange={pickPhoto} />
+          <button type="button" className="btn-ghost" disabled={photoBusy}
+            onClick={() => fileRef.current?.click()}>
+            {photoBusy ? 'Memproses foto…' : avatar ? 'Ganti foto' : 'Pilih foto'}
+          </button>
+          {avatar && (
+            <button type="button" className="btn-ghost" disabled={photoBusy}
+              onClick={removePhoto}>
+              Hapus foto
+            </button>
+          )}
+        </div>
+        {photoMsg && (
+          <p className={photoMsg.ok ? 'info-banner' : 'error-banner'} role="status"
+            style={{ marginTop: 14 }}>{photoMsg.text}</p>
+        )}
+      </section>
+
+      <section className="panel profile-card" aria-label="Ubah password">
+        <h3>Ubah password</h3>
+        <form onSubmit={savePassword} style={{ marginTop: 14 }}>
+          <div className="form-group">
+            <label className="form-label" htmlFor="pw-current">Password saat ini</label>
+            <input id="pw-current" className="form-input" type="password" required
+              autoComplete="current-password" value={curPw}
+              onChange={(e) => setCurPw(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="pw-new">Password baru</label>
+            <input id="pw-new" className="form-input" type="password" required
+              autoComplete="new-password" value={newPw}
+              onChange={(e) => setNewPw(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="pw-again">Ulangi password baru</label>
+            <input id="pw-again" className="form-input" type="password" required
+              autoComplete="new-password" value={againPw}
+              onChange={(e) => setAgainPw(e.target.value)} />
+          </div>
+          {pwMsg && (
+            <p className={pwMsg.ok ? 'info-banner' : 'error-banner'} role="status">{pwMsg.text}</p>
+          )}
+          <button type="submit" className="btn-safety" disabled={pwBusy}>
+            {pwBusy ? 'Menyimpan…' : 'Ubah password'}
+          </button>
+        </form>
+      </section>
+
+      <section className="panel profile-card" aria-label="Keluar">
         <button type="button" className="btn-logout-profile" onClick={onLogout}>
           <Ico d={ICONS.logout} size={19} /> Keluar
         </button>
@@ -522,7 +785,8 @@ function LoginView({ configError }: { configError: string }) {
 }
 
 // ─── BERANDA ──────────────────────────────────────────────────────────────────
-function BerandaView({ docs, ships, totalDocs, loading, alerts, onSelect, onUpload, onSeeAlerts, onShip }: {
+function BerandaView({ displayName, docs, ships, totalDocs, loading, alerts, onSelect, onUpload, onSeeAlerts, onShip }: {
+  displayName: string;
   docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
   alerts: DocumentWithStatus[];
   onSelect: (d: DocumentWithStatus) => void;
@@ -562,7 +826,7 @@ function BerandaView({ docs, ships, totalDocs, loading, alerts, onSelect, onUplo
     <>
       <div className="greet">
         <div>
-          <h1>{greeting}, Admin</h1>
+          <h1>{greeting}, {displayName}</h1>
           <p>
             {loading ? 'Memuat dokumen…'
               : docs.length === 0 ? 'Belum ada dokumen. Upload master data Excel untuk mulai memantau.'
