@@ -309,7 +309,6 @@ export default function Home() {
     { view: 'beranda', label: 'Beranda', icon: ICONS.home },
     { view: 'dokumen', label: 'Dokumen', icon: ICONS.doc },
     { view: 'kapal', label: 'Kapal', icon: ICONS.ship },
-    { view: 'profil', label: 'Profile', icon: ICONS.user },
   ];
 
   return (
@@ -450,7 +449,6 @@ export default function Home() {
         <button type="button" className={view === 'beranda' ? 'active' : ''}
           onClick={() => setView('beranda')}>
           <Ico d={ICONS.home} />Beranda
-          {unreadCount > 0 && <span className="bn-badge">{unreadCount}</span>}
         </button>
         <button type="button" className={view === 'dokumen' ? 'active' : ''}
           onClick={() => setView('dokumen')}>
@@ -464,9 +462,10 @@ export default function Home() {
           onClick={() => setView('kapal')}>
           <Ico d={ICONS.ship} />Kapal
         </button>
-        <button type="button" className={view === 'profil' ? 'active' : ''}
-          onClick={() => setView('profil')}>
-          <Avatar user={user} size={24} className="nav-avatar" />Profile
+        <button type="button" className={view === 'dokumen' && statusFilter === 'ALERT' ? 'active' : ''}
+          onClick={goAlerts}>
+          <Ico d={ICONS.alert} />Alert
+          {unreadCount > 0 && <span className="bn-badge">{unreadCount}</span>}
         </button>
       </nav>
 
