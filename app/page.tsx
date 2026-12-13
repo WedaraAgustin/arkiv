@@ -10,8 +10,17 @@ import {
   buildAlerts, summarizeAlerts, isAlert, isPassport,
   warningWindowDays, alertLevel, alertReason,
 } from '@/lib/alerts';
+import {
+  DAY_NAMES_ID, addMonths, longDateID, monthLabel, monthMatrix, todayISO,
+} from '@/lib/calendar';
+import { groupCrew, type CrewGroup } from '@/lib/crew';
+import {
+  REPORT_HEADERS, REPORT_SCOPE_LABEL, countByStatus, filterReportDocs,
+  reportRows, type ReportScope,
+} from '@/lib/report';
 
-type View = 'beranda' | 'dokumen' | 'upload' | 'kapal' | 'profil';
+type View = 'beranda' | 'dokumen' | 'upload' | 'kapal' | 'profil'
+  | 'kru' | 'kalender' | 'laporan';
 type StatusFilter = '' | 'ALERT' | AlertStatus;
 
 const STATUS_LABEL: Record<AlertStatus, string> = {
@@ -73,6 +82,12 @@ const ICONS = {
   shield: 'M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10zM9 11.5l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  users: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
+  calendar: 'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18',
+  report: 'M3 3v18h18M8 17v-6M13 17V7M18 17v-9',
+  download: 'M12 4v12m0 0 4-4m-4 4-4-4M4 20h16',
+  printer: 'M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z',
+  chevL: 'm15 6-6 6 6 6',
   x: 'M18 6 6 18M6 6l12 12',
 };
 
@@ -305,10 +320,17 @@ export default function Home() {
     setView('dokumen');
   }
 
+  const crewAlertCount = useMemo(
+    () => groupCrew(docs).filter((g) => g.alertCount > 0).length,
+    [docs],
+  );
   const navItems: { view: View; label: string; icon: string }[] = [
     { view: 'beranda', label: 'Beranda', icon: ICONS.home },
     { view: 'dokumen', label: 'Dokumen', icon: ICONS.doc },
+    { view: 'kru', label: 'Kru', icon: ICONS.users },
     { view: 'kapal', label: 'Kapal', icon: ICONS.ship },
+    { view: 'kalender', label: 'Kalender', icon: ICONS.calendar },
+    { view: 'laporan', label: 'Laporan', icon: ICONS.report },
   ];
 
   return (
@@ -324,9 +346,10 @@ export default function Home() {
                 className={view === item.view ? 'active' : ''}
                 onClick={() => setView(item.view)}>
                 {item.label}
-                {item.view === 'beranda' && unreadCount > 0 && (
-                  <span className="nav-badge" aria-label={`${unreadCount} notifikasi belum dibaca`}>
-                    {unreadCount}
+                {item.view === 'kru' && crewAlertCount > 0 && (
+                  <span className="nav-badge"
+                    aria-label={`${crewAlertCount} kru punya dokumen alert`}>
+                    {crewAlertCount}
                   </span>
                 )}
               </button>
@@ -420,7 +443,20 @@ export default function Home() {
                 alerts={alerts} onSelect={setSelectedDoc}
                 onUpload={() => setView('upload')} onSeeAlerts={goAlerts}
                 onShip={(id) => { setShipFilter(id); setView('dokumen'); }}
+                onNavigate={setView}
               />
+            )}
+            {view === 'kru' && (
+              <KruView docs={docs} ships={ships} totalDocs={totalDocs}
+                loading={loading} onSelect={setSelectedDoc} />
+            )}
+            {view === 'kalender' && (
+              <KalenderView docs={docs} totalDocs={totalDocs}
+                loading={loading} onSelect={setSelectedDoc} />
+            )}
+            {view === 'laporan' && (
+              <LaporanView docs={docs} ships={ships} totalDocs={totalDocs}
+                loading={loading} />
             )}
             {view === 'dokumen' && (
               <DokumenView
@@ -462,10 +498,15 @@ export default function Home() {
           onClick={() => setView('kapal')}>
           <Ico d={ICONS.ship} />Kapal
         </button>
-        <button type="button" className={view === 'dokumen' && statusFilter === 'ALERT' ? 'active' : ''}
-          onClick={goAlerts}>
-          <Ico d={ICONS.alert} />Alert
-          {unreadCount > 0 && <span className="bn-badge">{unreadCount}</span>}
+        <button type="button" className={view === 'kru' ? 'active' : ''}
+          onClick={() => setView('kru')}>
+          <Ico d={ICONS.users} />Kru
+          {crewAlertCount > 0 && (
+            <span className="bn-badge"
+              aria-label={`${crewAlertCount} kru punya dokumen alert`}>
+              {crewAlertCount}
+            </span>
+          )}
         </button>
       </nav>
 
@@ -784,12 +825,13 @@ function LoginView({ configError }: { configError: string }) {
 }
 
 // ─── BERANDA ──────────────────────────────────────────────────────────────────
-function BerandaView({ displayName, docs, ships, totalDocs, loading, alerts, onSelect, onUpload, onSeeAlerts, onShip }: {
+function BerandaView({ displayName, docs, ships, totalDocs, loading, alerts, onSelect, onUpload, onSeeAlerts, onShip, onNavigate }: {
   displayName: string;
   docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
   alerts: DocumentWithStatus[];
   onSelect: (d: DocumentWithStatus) => void;
   onUpload: () => void; onSeeAlerts: () => void; onShip: (id: string) => void;
+  onNavigate: (v: View) => void;
 }) {
   const summary = summarizeAlerts(docs);
   const now = new Date();
@@ -945,6 +987,24 @@ function BerandaView({ displayName, docs, ships, totalDocs, loading, alerts, onS
           <span className="big num">{healthyPct}%</span>
           <span className="note">Dokumen di luar jendela peringatan dari yang terpantau</span>
         </div>
+        <button type="button" className="tile tile-shortcut"
+          onClick={() => onNavigate('kalender')}>
+          <span className="shortcut-ico"><Ico d={ICONS.calendar} size={24} /></span>
+          <span>
+            <span className="big">Kalender</span>
+            <span className="note">Tanggal habis dokumen per hari</span>
+          </span>
+          <span className="chev"><Ico d={ICONS.chev} size={20} /></span>
+        </button>
+        <button type="button" className="tile tile-shortcut"
+          onClick={() => onNavigate('laporan')}>
+          <span className="shortcut-ico"><Ico d={ICONS.report} size={24} /></span>
+          <span>
+            <span className="big">Laporan</span>
+            <span className="note">Rekap kadaluwarsa, unduh Excel / cetak</span>
+          </span>
+          <span className="chev"><Ico d={ICONS.chev} size={20} /></span>
+        </button>
       </div>
 
       <AlertCenter
@@ -1613,6 +1673,445 @@ function UploadView({ onDone }: { onDone: () => void }) {
           </div>
         </>
       )}
+    </>
+  );
+}
+
+// ─── KRU ──────────────────────────────────────────────────────────────────────
+function KruView({ docs, ships, totalDocs, loading, onSelect }: {
+  docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
+  onSelect: (d: DocumentWithStatus) => void;
+}) {
+  const [q, setQ] = useState('');
+  const [shipId, setShipId] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const groups = useMemo(() => groupCrew(docs), [docs]);
+  const filtered = useMemo(() => groups.filter((g) => {
+    const needle = q.trim().toLowerCase();
+    const matchQ = !needle
+      || g.name.toLowerCase().includes(needle)
+      || (g.jabatan ?? '').toLowerCase().includes(needle)
+      || (g.shipName ?? '').toLowerCase().includes(needle);
+    const matchShip = !shipId || g.shipId === shipId;
+    return matchQ && matchShip;
+  }), [groups, q, shipId]);
+  const selected: CrewGroup | null =
+    groups.find((g) => g.id === selectedId) ?? null;
+
+  if (selected) {
+    const urgent = selected.mostUrgent;
+    return (
+      <>
+        <div className="greet">
+          <div>
+            <button type="button" className="back-link" onClick={() => setSelectedId(null)}>
+              <Ico d={ICONS.chevL} size={18} /> Semua kru
+            </button>
+            <h1>{selected.name}</h1>
+            <p>
+              {selected.jabatan ?? 'Kru'}
+              {selected.shipName ? ` · ${selected.shipName}` : ''}
+              {selected.nik ? ` · NIK ${selected.nik}` : ''} ·{' '}
+              {selected.docs.length} dokumen
+              {selected.alertCount > 0
+                ? `, ${selected.alertCount} masuk jendela peringatan` : ', semua aman'}.
+            </p>
+          </div>
+          <div className="date-chip" aria-label={`Kesehatan dokumen ${selected.healthPct}%`}>
+            <b>{selected.healthPct}%</b><span>sehat</span>
+          </div>
+        </div>
+        <p className="alert-note" style={{ marginTop: 0, marginBottom: 12 }}>
+          Paling mendesak: {urgent.jenis} —{' '}
+          {urgent.days_left < 0
+            ? `lewat ${Math.abs(urgent.days_left)} hari`
+            : urgent.days_left === 0 ? 'habis hari ini'
+            : `${urgent.days_left} hari lagi`}
+          {' '}(habis {formatDate(urgent.berlaku)}).
+        </p>
+        <div className="doc-list">
+          {selected.docs.map((doc) => (
+            <DocRow key={doc.id} doc={doc} onClick={() => onSelect(doc)} />
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="greet">
+        <div>
+          <h1>Kru</h1>
+          <p>
+            {groups.length} kru terpantau, paling mendesak di atas.
+            {totalDocs > docs.length
+              ? ` Dari ${docs.length} dokumen terdekat kadaluwarsa dari total ${totalDocs}.`
+              : ''}
+          </p>
+        </div>
+      </div>
+
+      <div className="searchbar">
+        <label className="search">
+          <Ico d={ICONS.search} size={19} />
+          <span className="visually-hidden">Cari kru</span>
+          <input placeholder="Nama kru, jabatan, kapal…" value={q}
+            onChange={(e) => setQ(e.target.value)} />
+        </label>
+        <label>
+          <span className="visually-hidden">Filter kapal</span>
+          <select className="select-ctl" value={shipId}
+            onChange={(e) => setShipId(e.target.value)}>
+            <option value="">Semua kapal</option>
+            {ships.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+      </div>
+
+      {loading ? (
+        <div className="empty"><h3>Memuat kru…</h3></div>
+      ) : docs.length === 0 ? (
+        <div className="empty">
+          <h3>Belum ada kru</h3>
+          <p>Upload master data Excel untuk mulai memantau dokumen kru.</p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="empty">
+          <h3>Tidak ada yang cocok</h3>
+          <p>Coba longgarkan pencarian atau filter kapalnya.</p>
+        </div>
+      ) : (
+        <div className="crew-list">
+          {filtered.map((g) => {
+            const urgent = g.mostUrgent;
+            const ringColor = g.healthPct >= 80 ? 'var(--ok)'
+              : g.healthPct >= 50 ? 'var(--warn)' : 'var(--expired)';
+            return (
+              <button key={g.id} type="button" className="crew-row"
+                onClick={() => setSelectedId(g.id)}
+                aria-label={`${g.name}, ${g.docs.length} dokumen, ${g.alertCount} alert`}>
+                <Ring pct={g.healthPct} color={ringColor} size={56}>
+                  <span className="pct num">{g.healthPct}%</span>
+                </Ring>
+                <span className="crew-main">
+                  <span className="crew-name">{g.name}</span>
+                  <span className="crew-sub">
+                    {g.jabatan ?? 'Kru'}
+                    {g.shipName ? ` · ${g.shipName}` : ''} · {g.docs.length} dokumen
+                  </span>
+                  <span className="crew-urgent">
+                    Paling mendesak: {urgent.jenis} —{' '}
+                    {urgent.days_left < 0
+                      ? `lewat ${Math.abs(urgent.days_left)} hari`
+                      : urgent.days_left === 0 ? 'habis hari ini'
+                      : `${urgent.days_left} hari lagi`}
+                  </span>
+                </span>
+                <span className="crew-side">
+                  <span className={`status ${g.worstStatus.toLowerCase()}`}>
+                    {STATUS_LABEL[g.worstStatus]}
+                  </span>
+                  {g.alertCount > 0 && (
+                    <span className="crew-alerts num">{g.alertCount} alert</span>
+                  )}
+                </span>
+                <span className="chev"><Ico d={ICONS.chev} size={20} /></span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── KALENDER ─────────────────────────────────────────────────────────────────
+const STATUS_RANK_UI: Record<AlertStatus, number> = {
+  EXPIRED: 0, CRITICAL: 1, WARN: 2, SOON: 3, OK: 4,
+};
+
+function KalenderView({ docs, totalDocs, loading, onSelect }: {
+  docs: DocumentWithStatus[]; totalDocs: number; loading: boolean;
+  onSelect: (d: DocumentWithStatus) => void;
+}) {
+  const now = new Date();
+  const [cursor, setCursor] = useState({
+    year: now.getFullYear(), monthIndex: now.getMonth(),
+  });
+  const [selectedIso, setSelectedIso] = useState(todayISO());
+  const today = todayISO();
+
+  const byDate = useMemo(() => {
+    const map = new Map<string, DocumentWithStatus[]>();
+    for (const d of docs) {
+      const arr = map.get(d.berlaku);
+      if (arr) arr.push(d);
+      else map.set(d.berlaku, [d]);
+    }
+    map.forEach((arr) => arr.sort((a, b) => a.days_left - b.days_left));
+    return map;
+  }, [docs]);
+
+  const cells = monthMatrix(cursor.year, cursor.monthIndex);
+  const selectedDocs = byDate.get(selectedIso) ?? [];
+  const isCurrentMonth = cursor.year === now.getFullYear()
+    && cursor.monthIndex === now.getMonth();
+
+  function move(delta: number) {
+    setCursor((c) => addMonths(c.year, c.monthIndex, delta));
+  }
+  function goToday() {
+    setCursor({ year: now.getFullYear(), monthIndex: now.getMonth() });
+    setSelectedIso(today);
+  }
+
+  return (
+    <>
+      <div className="greet">
+        <div>
+          <h1>Kalender</h1>
+          <p>
+            Tanggal habis masa berlaku dokumen. Ketuk tanggal untuk lihat dokumennya.
+            {totalDocs > docs.length
+              ? ` Dari ${docs.length} dokumen terdekat kadaluwarsa dari total ${totalDocs}.`
+              : ''}
+          </p>
+        </div>
+      </div>
+
+      <section className="panel cal-panel" aria-label={`Kalender ${monthLabel(cursor.year, cursor.monthIndex)}`}>
+        <div className="cal-head">
+          <button type="button" className="cal-nav" onClick={() => move(-1)}
+            aria-label="Bulan sebelumnya">
+            <Ico d={ICONS.chevL} size={20} />
+          </button>
+          <h2>{monthLabel(cursor.year, cursor.monthIndex)}</h2>
+          <button type="button" className="cal-nav" onClick={() => move(1)}
+            aria-label="Bulan berikutnya">
+            <Ico d={ICONS.chev} size={20} />
+          </button>
+          {!isCurrentMonth && (
+            <button type="button" className="btn-sm" onClick={goToday}>
+              Bulan ini
+            </button>
+          )}
+        </div>
+        <div className="cal-weekdays" aria-hidden="true">
+          {DAY_NAMES_ID.map((d) => <span key={d}>{d}</span>)}
+        </div>
+        <div className="cal-days">
+          {cells.map((cell) => {
+            const dayDocs = byDate.get(cell.iso) ?? [];
+            const worst = dayDocs.reduce<AlertStatus | null>(
+              (w, d) => (w === null || STATUS_RANK_UI[d.status] < STATUS_RANK_UI[w]
+                ? d.status : w),
+              null,
+            );
+            const classes = [
+              'cal-day',
+              cell.inMonth ? '' : 'outside',
+              cell.iso === today ? 'today' : '',
+              cell.iso === selectedIso ? 'selected' : '',
+              dayDocs.length > 0 ? 'has-docs' : '',
+            ].filter(Boolean).join(' ');
+            return (
+              <button key={cell.iso} type="button" className={classes}
+                onClick={() => setSelectedIso(cell.iso)}
+                aria-pressed={cell.iso === selectedIso}
+                aria-label={`${longDateID(cell.iso)}${dayDocs.length > 0
+                  ? `, ${dayDocs.length} dokumen habis` : ''}${cell.iso === today ? ', hari ini' : ''}`}>
+                <span className="cal-day-num num">{cell.day}</span>
+                {dayDocs.length > 0 && worst && (
+                  <span className="cal-day-mark">
+                    <span className="dot" style={{ background: STATUS_COLOR[worst] }} />
+                    <span className="num">{dayDocs.length}</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="cal-legend" aria-hidden="true">
+          {(Object.keys(STATUS_LABEL) as AlertStatus[]).map((s) => (
+            <span key={s}>
+              <span className="dot" style={{ background: STATUS_COLOR[s] }} />
+              {STATUS_LABEL[s]}
+            </span>
+          ))}
+        </div>
+      </section>
+
+      <div className="sec-head">
+        <div>
+          <h2>{longDateID(selectedIso)}</h2>
+          <p>
+            {selectedDocs.length === 0
+              ? 'Tidak ada dokumen yang habis tanggal ini.'
+              : `${selectedDocs.length} dokumen habis tanggal ini.`}
+          </p>
+        </div>
+      </div>
+      {loading ? (
+        <div className="empty"><h3>Memuat dokumen…</h3></div>
+      ) : selectedDocs.length > 0 && (
+        <div className="doc-list">
+          {selectedDocs.map((doc) => (
+            <DocRow key={doc.id} doc={doc} onClick={() => onSelect(doc)} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── LAPORAN ──────────────────────────────────────────────────────────────────
+function LaporanView({ docs, ships, totalDocs, loading }: {
+  docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
+}) {
+  const [scope, setScope] = useState<ReportScope>('akan-kadaluwarsa');
+  const [shipId, setShipId] = useState('');
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState('');
+
+  const filtered = useMemo(
+    () => filterReportDocs(docs, scope, shipId),
+    [docs, scope, shipId],
+  );
+  const rows = useMemo(() => reportRows(filtered), [filtered]);
+  const counts = useMemo(() => countByStatus(filtered), [filtered]);
+  const shipName = ships.find((s) => s.id === shipId)?.name;
+  const todayText = longDateID(todayISO());
+
+  async function downloadExcel() {
+    setDownloading(true);
+    setError('');
+    try {
+      const XLSX = await import('xlsx');
+      const aoa: (string | number)[][] = [
+        [...REPORT_HEADERS],
+        ...rows.map((r) => [
+          r.nama, r.jabatan, r.kapal, r.jenis, r.nomor, r.penerbit,
+          r.berlaku, r.sisaHari, STATUS_LABEL[r.status],
+        ]),
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [26, 16, 22, 16, 18, 18, 12, 11, 12].map((wch) => ({ wch }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Laporan');
+      XLSX.writeFile(wb, `arkiv-laporan-${todayISO()}.xlsx`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Gagal membuat file Excel.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="greet no-print">
+        <div>
+          <h1>Laporan</h1>
+          <p>Rekap dokumen untuk diunduh atau dicetak.</p>
+        </div>
+      </div>
+
+      <div className="panel no-print">
+        <div className="chips" role="group" aria-label="Cakupan laporan"
+          style={{ margin: 0, padding: '2px 0 12px' }}>
+          {(Object.keys(REPORT_SCOPE_LABEL) as ReportScope[]).map((s) => (
+            <button key={s} type="button"
+              className={`chip${scope === s ? ' active' : ''}`}
+              onClick={() => setScope(s)}>
+              {REPORT_SCOPE_LABEL[s]}
+            </button>
+          ))}
+        </div>
+        <div className="searchbar" style={{ marginBottom: 0 }}>
+          <label>
+            <span className="visually-hidden">Filter kapal</span>
+            <select className="select-ctl" value={shipId}
+              onChange={(e) => setShipId(e.target.value)}>
+              <option value="">Semua kapal</option>
+              {ships.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="btn-safety" onClick={downloadExcel}
+            disabled={downloading || rows.length === 0}>
+            <Ico d={ICONS.download} size={18} />
+            {downloading ? 'Membuat Excel…' : 'Unduh Excel'}
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => window.print()}
+            disabled={rows.length === 0}>
+            <Ico d={ICONS.printer} size={18} /> Cetak / PDF
+          </button>
+        </div>
+        {error && <p className="error-banner" role="alert" style={{ marginTop: 14 }}>{error}</p>}
+        {totalDocs > docs.length && (
+          <p className="alert-note" role="status">
+            Laporan dihitung dari {docs.length} dokumen terdekat kadaluwarsa
+            dari total {totalDocs} dokumen.
+          </p>
+        )}
+      </div>
+
+      <section className="panel report-print" aria-label="Pratinjau laporan">
+        <div className="print-only report-print-head">
+          <h2>Laporan Dokumen Kru — ARKIV</h2>
+          <p>
+            {REPORT_SCOPE_LABEL[scope]}
+            {shipName ? ` · ${shipName}` : ' · Semua kapal'} · {todayText} ·{' '}
+            {rows.length} dokumen
+          </p>
+        </div>
+        <h3 className="no-print">
+          {REPORT_SCOPE_LABEL[scope]}{shipName ? ` — ${shipName}` : ''}: {rows.length} dokumen
+        </h3>
+        <div className="report-summary">
+          {(Object.keys(STATUS_LABEL) as AlertStatus[]).map((s) => (
+            <span key={s} className="report-count">
+              <span className="dot" style={{ background: STATUS_COLOR[s] }} />
+              {STATUS_LABEL[s]} <b className="num">{counts[s]}</b>
+            </span>
+          ))}
+        </div>
+        {loading ? (
+          <p className="panel-sub" style={{ marginTop: 12 }}>Memuat dokumen…</p>
+        ) : rows.length === 0 ? (
+          <p className="panel-sub" style={{ marginTop: 12 }}>
+            {docs.length === 0
+              ? 'Belum ada dokumen. Upload master data Excel dulu.'
+              : 'Tidak ada dokumen pada cakupan ini.'}
+          </p>
+        ) : (
+          <div className="table-scroll">
+            <table className="report-table">
+              <thead>
+                <tr>{REPORT_HEADERS.map((h) => <th key={h}>{h}</th>)}</tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={`${r.nama}-${r.jenis}-${r.nomor}-${i}`}>
+                    <td>{r.nama}</td>
+                    <td>{r.jabatan}</td>
+                    <td>{r.kapal}</td>
+                    <td>{r.jenis}</td>
+                    <td>{r.nomor}</td>
+                    <td>{r.penerbit}</td>
+                    <td className="num">{r.berlaku}</td>
+                    <td className="num">{r.sisaHari}</td>
+                    <td>
+                      <span className={`status ${r.status.toLowerCase()}`}>
+                        {STATUS_LABEL[r.status]}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </>
   );
 }

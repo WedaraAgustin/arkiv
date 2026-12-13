@@ -494,3 +494,104 @@ tr.row-warn td{background:var(--warn-bg)}
 .profile-photo-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;
   padding-top:18px;border-top:1px solid var(--line)}
 .profile-photo-actions .btn-ghost{flex:1;min-width:140px}
+
+/* ---------- pintasan Beranda (Kalender & Laporan) ---------- */
+.tile-shortcut{background:var(--card);padding:16px 18px;text-align:left;width:100%;
+  display:flex;align-items:center;gap:14px;min-height:88px;transition:transform .15s}
+.tile-shortcut:hover{transform:translateY(-2px)}
+.tile-shortcut .shortcut-ico{flex:none;width:48px;height:48px;border-radius:14px;
+  background:var(--sea-soft);color:var(--ink-2);display:grid;place-items:center}
+.tile-shortcut .big{display:block;font-family:var(--cond);font-size:26px;font-weight:700;line-height:1.05}
+.tile-shortcut .note{display:block;font-size:13.5px;color:var(--muted);font-weight:500;margin-top:2px}
+.tile-shortcut .chev{margin-left:auto;flex:none;color:var(--faint)}
+@media (min-width:900px){
+  .tile-shortcut{grid-column:span 6}
+}
+
+/* ---------- kru ---------- */
+.crew-list{display:flex;flex-direction:column;gap:10px}
+.crew-row{display:flex;align-items:center;gap:14px;background:var(--card);
+  border-radius:var(--r-row);box-shadow:var(--shadow);padding:14px 16px;
+  text-align:left;width:100%;min-height:76px;transition:transform .15s}
+.crew-row:hover{transform:translateY(-1px)}
+.crew-row .days-ring .pct{position:absolute;inset:0;display:grid;place-items:center;
+  font-family:var(--cond);font-weight:700;font-size:16px}
+.crew-main{flex:1;min-width:0}
+.crew-name{display:block;font-size:17px;font-weight:700;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.crew-sub{display:block;font-size:13.5px;color:var(--muted);font-weight:500;margin-top:1px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crew-urgent{display:block;font-size:13.5px;font-weight:600;margin-top:3px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crew-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.crew-alerts{font-size:12.5px;font-weight:700;color:var(--expired)}
+.crew-row .chev{flex:none;color:var(--faint)}
+.back-link{display:inline-flex;align-items:center;gap:4px;font-weight:700;font-size:14.5px;
+  color:var(--sea);min-height:44px;margin-bottom:2px}
+@media (min-width:900px){
+  .crew-list{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+}
+
+/* ---------- kalender ---------- */
+.cal-panel{padding:18px}
+.cal-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.cal-head h2{font-family:var(--cond);font-size:30px;font-weight:700;line-height:1;
+  flex:1;min-width:150px}
+.cal-nav{width:44px;height:44px;border-radius:12px;background:var(--paper);
+  border:1px solid var(--line);display:grid;place-items:center;color:var(--ink)}
+.cal-nav:hover{background:var(--sea-soft)}
+.cal-weekdays{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:6px}
+.cal-weekdays span{text-align:center;font-size:12.5px;font-weight:700;color:var(--muted);
+  padding:4px 0}
+.cal-days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.cal-day{min-height:52px;border-radius:12px;background:var(--paper);
+  border:2px solid transparent;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:3px;padding:6px 2px;transition:background .15s,border-color .15s}
+.cal-day:hover{background:var(--sea-soft)}
+.cal-day.outside{opacity:.38}
+.cal-day.today{border-color:var(--sea)}
+.cal-day.selected{background:var(--ink);color:#fff}
+.cal-day.selected .cal-day-mark{color:#fff}
+.cal-day-num{font-family:var(--cond);font-size:19px;font-weight:700;line-height:1}
+.cal-day-mark{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;
+  font-weight:700;color:var(--muted);line-height:1}
+.cal-day-mark .dot,.report-count .dot,.cal-legend .dot{width:9px;height:9px;
+  border-radius:50%;flex:none;display:inline-block}
+.cal-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:13px;
+  font-weight:600;color:var(--muted)}
+.cal-legend span{display:inline-flex;align-items:center;gap:6px}
+@media (min-width:900px){
+  .cal-day{min-height:76px}
+  .cal-day-num{font-size:23px}
+}
+
+/* ---------- laporan ---------- */
+.report-summary{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0 4px}
+.report-count{display:inline-flex;align-items:center;gap:7px;font-size:14px;
+  font-weight:600;color:var(--muted)}
+.report-count b{color:var(--ink);font-size:16px}
+.print-only{display:none}
+.btn-ghost{display:inline-flex;align-items:center;gap:8px}
+
+/* ---------- cetak: hanya laporan, hitam-putih bersih ---------- */
+@media print{
+  body{padding-bottom:0;background:#fff;color:#000}
+  .topbar,.bottomnav,.no-print{display:none!important}
+  .wrap{max-width:none;padding:0}
+  .panel{box-shadow:none;border-radius:0;padding:0}
+  .print-only{display:block}
+  .report-print-head{margin-bottom:14px;border-bottom:2px solid #000;padding-bottom:10px}
+  .report-print-head h2{font-size:22px}
+  .report-print-head p{font-size:13px;margin-top:3px}
+  .report-summary{margin:0 0 12px}
+  .report-count,.report-count b{color:#000}
+  .report-count .dot{border:1px solid #000;background:#fff!important}
+  .table-scroll{overflow:visible;margin:0;padding:0}
+  .report-table{font-size:12px}
+  .report-table th{color:#000;border-bottom:2px solid #000}
+  .report-table td{border-bottom:1px solid #999;white-space:normal}
+  .report-table .status{background:#fff!important;color:#000!important;
+    border:1px solid #000;padding:1px 7px}
+  .report-print{break-inside:auto}
+  .report-table tr{break-inside:avoid}
+}
