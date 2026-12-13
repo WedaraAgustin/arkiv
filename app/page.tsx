@@ -359,10 +359,6 @@ export default function Home() {
             <button type="button" className="btn-upload-top" onClick={() => setView('upload')}>
               <Ico d={ICONS.upload} size={18} /> Upload Excel
             </button>
-            <button type="button" className="top-avatar" aria-label="Profile"
-              onClick={() => setView('profil')}>
-              <Avatar user={user} size={38} className="nav-avatar" />
-            </button>
             <div className="bell-wrap" ref={bellRef}>
               <button type="button" className="alert-bell"
                 onClick={() => (notifOpen ? setNotifOpen(false) : openNotifications())}
@@ -421,6 +417,10 @@ export default function Home() {
                 </div>
               )}
             </div>
+            <button type="button" className="top-avatar" aria-label="Profile"
+              onClick={() => setView('profil')}>
+              <Avatar user={user} size={38} className="nav-avatar" />
+            </button>
           </div>
         </div>
       </header>
