@@ -263,6 +263,10 @@ export default function Home() {
   }, [session, loadAll]);
 
   const alerts = useMemo(() => buildAlerts(docs), [docs]);
+  const crewAlertCount = useMemo(
+    () => groupCrew(docs).filter((g) => g.alertCount > 0).length,
+    [docs],
+  );
   const unreadAlerts = useMemo(
     () => alerts.filter((d) => !readAlerts.has(alertKey(d))),
     [alerts, readAlerts],
@@ -320,10 +324,6 @@ export default function Home() {
     setView('dokumen');
   }
 
-  const crewAlertCount = useMemo(
-    () => groupCrew(docs).filter((g) => g.alertCount > 0).length,
-    [docs],
-  );
   const navItems: { view: View; label: string; icon: string }[] = [
     { view: 'beranda', label: 'Beranda', icon: ICONS.home },
     { view: 'dokumen', label: 'Dokumen', icon: ICONS.doc },
