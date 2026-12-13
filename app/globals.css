@@ -606,3 +606,40 @@ tbody tr:hover td { background: #f7f4ec; }
   .toolbar { flex-direction: column; align-items: stretch; }
   .search-input { min-width: unset; width: 100%; }
 }
+
+/* LOGIN + ERROR + A11Y (tambahan audit 2026-12-13) */
+.login-wrap { max-width: 420px; margin: 48px auto 0; }
+.error-banner {
+  border: 1px solid var(--red);
+  color: var(--red);
+  background: var(--paper);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-size: 0.82rem;
+  margin-bottom: 16px;
+}
+.doc-row-btn {
+  width: 100%;
+  background: transparent;
+  border-top: none;
+  border-left: none;
+  border-right: none;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+}
+.doc-row-btn:focus-visible,
+.nav-link:focus-visible,
+.filter-btn:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

@@ -1,29 +1,31 @@
-import { AlertStatus, DocumentWithStatus, DocType, Document } from './types';
+import type { AlertStatus, DocumentRow, DocumentWithStatus } from './types';
 
-export function computeStatus(expiryDate: string, warnMonths: number): { days_left: number; status: AlertStatus } {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const expiry = new Date(expiryDate);
-  const ms = expiry.getTime() - today.getTime();
-  const days_left = Math.floor(ms / (1000 * 60 * 60 * 24));
+/**
+ * Status kedaluwarsa, satu aturan untuk dashboard/filter/label:
+ * EXPIRED < 0 hari, CRITICAL <= 30, WARN <= 90, SOON <= 180, OK selebihnya.
+ * `today` bisa diinjeksi untuk test.
+ */
+export function computeStatus(
+  berlaku: string,
+  today: Date = new Date(),
+): { days_left: number; status: AlertStatus } {
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const [y, m, d] = berlaku.split('-').map(Number);
+  const expiry = new Date(y, (m ?? 1) - 1, d ?? 1);
+  const days_left = Math.round((expiry.getTime() - start.getTime()) / 86_400_000);
 
   let status: AlertStatus;
   if (days_left < 0) status = 'EXPIRED';
   else if (days_left <= 30) status = 'CRITICAL';
   else if (days_left <= 90) status = 'WARN';
-  else if (days_left <= warnMonths * 30) status = 'SOON';
+  else if (days_left <= 180) status = 'SOON';
   else status = 'OK';
 
   return { days_left, status };
 }
 
-export function enrichDocuments(docs: Document[], docTypes: DocType[]): DocumentWithStatus[] {
-  const typeMap = new Map(docTypes.map(t => [t.name.toLowerCase(), t.warn_months]));
-  return docs.map(doc => {
-    const warn_months = typeMap.get(doc.doc_type.toLowerCase()) ?? 3;
-    const { days_left, status } = computeStatus(doc.expiry_date, warn_months);
-    return { ...doc, days_left, status, warn_months };
-  });
+export function enrichDocuments(docs: DocumentRow[]): DocumentWithStatus[] {
+  return docs.map((doc) => ({ ...doc, ...computeStatus(doc.berlaku) }));
 }
 
 export function statusLabel(status: AlertStatus): string {
@@ -38,8 +40,11 @@ export function statusLabel(status: AlertStatus): string {
 
 export function formatDate(d: string | null): string {
   if (!d) return '-';
-  const dt = new Date(d);
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  const [y, m, day] = d.split('-').map(Number);
+  if (!y || !m || !day) return d;
+  return new Date(y, m - 1, day).toLocaleDateString('id-ID', {
+    day: '2-digit', month: 'short', year: 'numeric',
+  });
 }
 
 export function daysLeftLabel(days: number): string {

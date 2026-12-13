@@ -1,20 +1,40 @@
-export type DocType = {
+export type Ship = {
   id: string;
   name: string;
-  warn_months: number;
+  flag: string | null;
+  type: string | null;
   created_at: string;
 };
 
-export type Document = {
+export type Crew = {
   id: string;
-  person_name: string;
-  doc_type: string;
-  doc_number: string | null;
-  issue_date: string | null;
-  expiry_date: string;
-  notes: string | null;
+  ship_id: string;
+  name: string;
+  jabatan: string | null;
+  nik: string | null;
   created_at: string;
 };
+
+export type ArkivDocument = {
+  id: string;
+  crew_id: string;
+  jenis: string;
+  nomor: string | null;
+  penerbit: string | null;
+  terbit: string | null;
+  berlaku: string;
+  ket: string | null;
+  sumber: string | null;
+  created_at: string;
+};
+
+export type DocumentRow = ArkivDocument & {
+  crew: (Crew & { ships: Ship | null }) | null;
+};
+
+export type ImportRole =
+  | 'nama' | 'kapal' | 'jabatan' | 'nik' | 'jenis'
+  | 'nomor' | 'penerbit' | 'terbit' | 'berlaku' | 'ket';
 
 export type ParsedRow = Record<string, string | number | null>;
 
@@ -22,11 +42,11 @@ export type ColumnInfo = {
   name: string;
   sample: (string | number | null)[];
   empty_count: number;
-  guessed_role: 'nama' | 'jenis' | 'nomor' | 'tanggal_terbit' | 'tanggal_exp' | 'catatan' | null;
+  guessed_role: ImportRole | null;
 };
 
 export type UploadIssue = {
-  type: 'missing_date' | 'invalid_date' | 'empty_required' | 'duplicate';
+  type: 'missing_date' | 'invalid_date' | 'empty_required' | 'duplicate' | 'missing_name';
   row: number;
   col: string;
   message: string;
@@ -42,8 +62,7 @@ export type UploadPreview = {
 
 export type AlertStatus = 'EXPIRED' | 'CRITICAL' | 'WARN' | 'SOON' | 'OK';
 
-export type DocumentWithStatus = Document & {
+export type DocumentWithStatus = DocumentRow & {
   days_left: number;
   status: AlertStatus;
-  warn_months: number;
 };

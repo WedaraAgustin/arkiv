@@ -1,12 +1,13 @@
 {
   "name": "arkiv",
   "version": "1.0.0",
-  "description": "",
+  "description": "ARKIV - Document Expiry Management",
   "main": "index.js",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "tsc lib/parse.ts lib/utils.ts --outDir .test-dist --module commonjs --target es2020 --skipLibCheck && node --test tests/parse-status.test.cjs"
   },
   "keywords": [],
   "author": "",

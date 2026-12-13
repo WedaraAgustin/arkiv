@@ -1,75 +1,126 @@
 import { NextRequest, NextResponse } from 'next/server';
-import * as XLSX from 'xlsx';
-import { supabaseAdmin } from '@/lib/supabase';
+import { requireUser, jsonError } from '@/lib/auth';
+import { readSheet, MAX_FILE_BYTES } from '@/lib/excel';
 import { parseDate, guessRole } from '@/lib/parse';
-import { ColumnInfo, UploadIssue, UploadPreview, ParsedRow } from '@/lib/types';
+import type { ColumnInfo, ImportRole, ParsedRow, UploadIssue, UploadPreview } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
-  const formData = await req.formData();
-  const file = formData.get('file') as File | null;
-  if (!file) return NextResponse.json({ error: 'File tidak ditemukan' }, { status: 400 });
+  const auth = await requireUser(req);
+  if ('response' in auth) return auth.response;
 
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const raw: unknown[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: false });
-
-  if (!raw || raw.length < 2) return NextResponse.json({ error: 'Sheet kosong atau hanya header' }, { status: 400 });
-
-  const headers = (raw[0] as unknown[]).map(h => String(h ?? '').trim());
-  const dataRows = raw.slice(1).filter(row => (row as unknown[]).some(c => c !== null && c !== ''));
-
-  // Build column info
-  const columns: ColumnInfo[] = headers.map((name, ci) => {
-    const samples = dataRows.slice(0, 20).map(row => (row as unknown[])[ci] ?? null);
-    const empty_count = dataRows.filter(row => (row as unknown[])[ci] === null || (row as unknown[])[ci] === '').length;
-    const guessed_role = guessRole(name, samples) as ColumnInfo['guessed_role'];
-    return { name, sample: samples as (string | number | null)[], empty_count, guessed_role };
-  });
-
-  // Build mapping
-  const mapping: Record<string, string> = {};
-  columns.forEach(col => { if (col.guessed_role) mapping[col.name] = col.guessed_role; });
-
-  // Build issues
-  const issues: UploadIssue[] = [];
-  const expCols = columns.filter(c => c.guessed_role === 'tanggal_exp');
-  if (expCols.length === 0) {
-    issues.push({ type: 'missing_date', row: 0, col: '', message: 'Tidak ada kolom tanggal kedaluwarsa terdeteksi. Petakan secara manual.' });
+  let formData: FormData;
+  try { formData = await req.formData(); } catch {
+    return jsonError('Form upload tidak valid.', 400);
+  }
+  const file = formData.get('file');
+  if (!(file instanceof File)) return jsonError('File tidak ditemukan.', 400);
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    return jsonError('Hanya file .xlsx yang diterima.', 400);
+  }
+  if (file.size === 0) return jsonError('File kosong.', 400);
+  if (file.size > MAX_FILE_BYTES) {
+    return jsonError('File terlalu besar. Maksimum 5 MB.', 413);
   }
 
+  let headers: string[];
+  let dataRows: unknown[][];
+  try {
+    ({ headers, dataRows } = readSheet(Buffer.from(await file.arrayBuffer())));
+  } catch (e) {
+    return jsonError(e instanceof Error ? e.message : 'Gagal membaca file.', 400);
+  }
+
+  const columns: ColumnInfo[] = headers.map((name, ci) => {
+    const samples = dataRows.slice(0, 20).map((row) => row[ci] ?? null);
+    const empty_count = dataRows.filter(
+      (row) => row[ci] === null || row[ci] === '',
+    ).length;
+    return {
+      name,
+      sample: samples as (string | number | null)[],
+      empty_count,
+      guessed_role: guessRole(name, samples) as ImportRole | null,
+    };
+  });
+
+  // Satu role hanya untuk satu kolom (kolom pertama yang cocok menang).
+  const mapping: Record<string, string> = {};
+  const usedRoles = new Set<string>();
+  for (const col of columns) {
+    if (col.guessed_role && !usedRoles.has(col.guessed_role)) {
+      mapping[col.name] = col.guessed_role;
+      usedRoles.add(col.guessed_role);
+    }
+  }
+
+  const issues: UploadIssue[] = [];
+  if (!usedRoles.has('berlaku')) {
+    issues.push({
+      type: 'missing_date', row: 0, col: '',
+      message: 'Tidak ada kolom tanggal berlaku terdeteksi. Petakan secara manual.',
+    });
+  }
+  if (!usedRoles.has('nama')) {
+    issues.push({
+      type: 'missing_name', row: 0, col: '',
+      message: 'Tidak ada kolom nama crew terdeteksi. Petakan secara manual.',
+    });
+  }
+
+  const dateCols = columns.filter(
+    (c) => mapping[c.name] === 'berlaku' || mapping[c.name] === 'terbit',
+  );
+  const berlakuCol = columns.find((c) => mapping[c.name] === 'berlaku');
+  const namaCol = columns.find((c) => mapping[c.name] === 'nama');
   const keySet = new Set<string>();
+
   dataRows.forEach((row, ri) => {
-    const rowArr = row as unknown[];
-    // Cek tanggal invalid
-    headers.forEach((h, ci) => {
-      const col = columns[ci];
-      if (col.guessed_role === 'tanggal_exp' || col.guessed_role === 'tanggal_terbit') {
-        const val = rowArr[ci];
-        if (val !== null && val !== '') {
-          const { invalid } = parseDate(val);
-          if (invalid) issues.push({ type: 'invalid_date', row: ri + 2, col: h, message: `Baris ${ri + 2}, kolom "${h}": nilai "${val}" bukan tanggal valid` });
-        }
+    for (const col of dateCols) {
+      const ci = headers.indexOf(col.name);
+      const val = row[ci];
+      if (val !== null && val !== '' && parseDate(val).invalid) {
+        issues.push({
+          type: 'invalid_date', row: ri + 2, col: col.name,
+          message: `Baris ${ri + 2}, kolom "${col.name}": nilai "${val}" bukan tanggal valid`,
+        });
       }
-    });
-    // Cek sel kosong di kolom tanggal exp
-    expCols.forEach(ec => {
-      const ci = headers.indexOf(ec.name);
-      if (ci >= 0 && (rowArr[ci] === null || rowArr[ci] === '')) {
-        issues.push({ type: 'empty_required', row: ri + 2, col: ec.name, message: `Baris ${ri + 2}: tanggal kedaluwarsa kosong` });
+    }
+    if (berlakuCol) {
+      const ci = headers.indexOf(berlakuCol.name);
+      if (row[ci] === null || row[ci] === '') {
+        issues.push({
+          type: 'empty_required', row: ri + 2, col: berlakuCol.name,
+          message: `Baris ${ri + 2}: tanggal berlaku kosong`,
+        });
       }
-    });
-    // Duplikasi sederhana berdasarkan gabungan semua nilai
-    const key = rowArr.map(v => String(v ?? '')).join('|');
-    if (keySet.has(key)) issues.push({ type: 'duplicate', row: ri + 2, col: '', message: `Baris ${ri + 2} identik dengan baris sebelumnya` });
+    }
+    if (namaCol) {
+      const ci = headers.indexOf(namaCol.name);
+      if (row[ci] === null || String(row[ci]).trim() === '') {
+        issues.push({
+          type: 'empty_required', row: ri + 2, col: namaCol.name,
+          message: `Baris ${ri + 2}: nama crew kosong`,
+        });
+      }
+    }
+    const key = row.map((v) => String(v ?? '')).join('|');
+    if (keySet.has(key)) {
+      issues.push({
+        type: 'duplicate', row: ri + 2, col: '',
+        message: `Baris ${ri + 2} identik dengan baris sebelumnya`,
+      });
+    }
     keySet.add(key);
   });
 
-  // Preview 20 baris
-  const preview_rows: ParsedRow[] = dataRows.slice(0, 20).map(row =>
-    Object.fromEntries(headers.map((h, ci) => [h, (row as unknown[])[ci] as string | number | null]))
+  const preview_rows: ParsedRow[] = dataRows.slice(0, 20).map((row) =>
+    Object.fromEntries(
+      headers.map((h, ci) => [h, row[ci] as string | number | null]),
+    ),
   );
 
-  const result: UploadPreview = { columns, issues, preview_rows, total_rows: dataRows.length, mapping };
+  const result: UploadPreview = {
+    columns, issues, preview_rows, total_rows: dataRows.length, mapping,
+  };
   return NextResponse.json(result);
 }
