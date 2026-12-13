@@ -496,8 +496,10 @@ tr.row-warn td{background:var(--warn-bg)}
 .profile-photo-actions .btn-ghost{flex:1;min-width:140px}
 
 /* ---------- pintasan Beranda (Kalender & Laporan) ---------- */
-.tile-shortcut{background:var(--card);padding:16px 18px;text-align:left;width:100%;
-  display:flex;align-items:center;gap:14px;min-height:88px;transition:transform .15s}
+.tile-shortcut{background:var(--card);padding:16px;text-align:left;width:100%;
+  display:flex;align-items:center;gap:12px;min-height:88px;transition:transform .15s;overflow:hidden}
+.tile-shortcut>*{min-width:0}
+.tile-shortcut>span:nth-child(2){flex:1}
 .tile-shortcut:hover{transform:translateY(-2px)}
 .tile-shortcut .shortcut-ico{flex:none;width:48px;height:48px;border-radius:14px;
   background:var(--sea-soft);color:var(--ink-2);display:grid;place-items:center}
@@ -601,3 +603,9 @@ tr.row-warn td{background:var(--warn-bg)}
 .tile-stat,.tile-upload,.cal,.hero{overflow-wrap:break-word}
 .tile-upload .big,.tile-stat .big{overflow-wrap:break-word}
 img,svg{max-width:100%}
+
+@media (max-width:899px){
+  .tile-shortcut{flex-direction:column;align-items:flex-start;position:relative;gap:10px}
+  .tile-shortcut .chev{position:absolute;top:14px;right:14px;margin:0}
+  .tile-shortcut .big{font-size:24px}
+}
