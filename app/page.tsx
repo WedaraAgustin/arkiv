@@ -244,8 +244,26 @@ export default function Home() {
     setLoading(true);
     setLoadError('');
     try {
+      // Ambil SEMUA dokumen per halaman 500 (batas per request di API),
+      // terus sampai habis, jadi tidak ada batas total dokumen.
+      const fetchAllDocuments = async (): Promise<{
+        data: DocumentRow[]; total: number;
+      }> => {
+        const pageSize = 500;
+        const all: DocumentRow[] = [];
+        let total = 0;
+        for (let offset = 0; ; offset += pageSize) {
+          const page = await apiJson<{ data: DocumentRow[]; total: number }>(
+            `/api/documents?limit=${pageSize}&offset=${offset}`,
+          );
+          total = page.total;
+          all.push(...page.data);
+          if (page.data.length < pageSize || all.length >= total) break;
+        }
+        return { data: all, total };
+      };
       const [docsRes, shipsRes] = await Promise.all([
-        apiJson<{ data: DocumentRow[]; total: number }>('/api/documents?limit=500'),
+        fetchAllDocuments(),
         apiJson<Ship[]>('/api/ships'),
       ]);
       setDocs(enrichDocuments(docsRes.data));
