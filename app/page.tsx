@@ -1,13 +1,26 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { getBrowserSupabase } from '@/lib/supabase';
 import type {
-  DocumentRow, DocumentWithStatus, Ship, UploadPreview,
+  DocumentRow, DocumentWithStatus, Ship, UploadPreview, AlertStatus,
 } from '@/lib/types';
-import { enrichDocuments, statusLabel, formatDate, daysLeftLabel } from '@/lib/utils';
+import { enrichDocuments, formatDate } from '@/lib/utils';
+import {
+  buildAlerts, summarizeAlerts, isAlert, isPassport,
+  warningWindowDays, alertLevel, alertReason,
+} from '@/lib/alerts';
 
-type View = 'dashboard' | 'upload' | 'dokumen' | 'kapal';
+type View = 'beranda' | 'dokumen' | 'upload' | 'kapal';
+type StatusFilter = '' | 'ALERT' | AlertStatus;
+
+const STATUS_LABEL: Record<AlertStatus, string> = {
+  EXPIRED: 'Lewat', CRITICAL: 'Kritis', WARN: 'Perhatian', SOON: 'Segera', OK: 'Aman',
+};
+const STATUS_COLOR: Record<AlertStatus, string> = {
+  EXPIRED: 'var(--expired)', CRITICAL: 'var(--critical)', WARN: 'var(--warn)',
+  SOON: 'var(--soon)', OK: 'var(--ok)',
+};
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { data } = await getBrowserSupabase().auth.getSession();
@@ -32,17 +45,72 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+// ─── Ikon SVG inline ──────────────────────────────────────────────────────────
+function Ico({ d, size = 22 }: { d: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+const AnchorIco = ({ size = 20 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#4a3600"
+    strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="5" r="3" /><path d="M12 8v13M5 12H2a10 10 0 0 0 20 0h-3" />
+  </svg>
+);
+const ICONS = {
+  home: 'M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5',
+  doc: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M9 13h6M9 17h6',
+  upload: 'M12 16V4m0 0 4 4m-4-4L8 8M4 20h16',
+  ship: 'M4 16l1.5 4h13L20 16M2 16h20M12 16V6m0 0H7m5 0h5M7 6v4h10V6',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+  bell: 'M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-4.3-4.3',
+  alert: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01',
+  chev: 'm9 6 6 6-6 6',
+  shield: 'M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10zM9 11.5l2 2 4-4',
+  plus: 'M12 5v14M5 12h14',
+};
+
+function Ring({ pct, color, size = 64, children }: {
+  pct: number; color: string; size?: number; children: React.ReactNode;
+}) {
+  const r = (size - 10) / 2;
+  const c = 2 * Math.PI * r;
+  const filled = Math.max(0, Math.min(100, pct)) / 100;
+  return (
+    <span className={size > 60 ? 'ring' : 'days-ring'} style={{ width: size, height: size }}>
+      <svg width={size} height={size} aria-hidden="true">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line)" strokeWidth="6" />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth="6"
+          strokeLinecap="round" strokeDasharray={`${c * filled} ${c}`} />
+      </svg>
+      {children}
+    </span>
+  );
+}
+
+function daysShort(days: number): { big: string; small: string } {
+  if (days < 0) return { big: String(Math.abs(days)), small: 'hari lewat' };
+  if (days === 0) return { big: '0', small: 'hari ini' };
+  return { big: String(days), small: 'hari lagi' };
+}
+
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
-  const [view, setView] = useState<View>('dashboard');
+  const [view, setView] = useState<View>('beranda');
   const [docs, setDocs] = useState<DocumentWithStatus[]>([]);
   const [ships, setShips] = useState<Ship[]>([]);
   const [totalDocs, setTotalDocs] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [selectedDoc, setSelectedDoc] = useState<DocumentWithStatus | null>(null);
+  const [shipFilter, setShipFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
 
   useEffect(() => {
     let supabase;
@@ -86,104 +154,135 @@ export default function Home() {
     if (session) loadAll();
   }, [session, loadAll]);
 
-  if (authLoading) {
-    return (
-      <main className="main">
-        <div className="empty-state"><div className="empty-label">Memuat…</div></div>
-      </main>
-    );
-  }
+  const alerts = useMemo(() => buildAlerts(docs), [docs]);
 
+  if (authLoading) {
+    return <main className="loading-screen">Memuat ARKIV…</main>;
+  }
   if (!session) {
     return <LoginView configError={authError} />;
   }
-
-  const alerts = docs.filter((d) => d.status !== 'OK');
-  const expired = docs.filter((d) => d.status === 'EXPIRED');
-  const critical = docs.filter((d) => d.status === 'CRITICAL');
-  const warn = docs.filter((d) => d.status === 'WARN');
-  const soon = docs.filter((d) => d.status === 'SOON');
 
   async function handleLogout() {
     await getBrowserSupabase().auth.signOut();
     setDocs([]);
     setShips([]);
     setSelectedDoc(null);
+    setView('beranda');
   }
+
+  function goAlerts() {
+    setStatusFilter('ALERT');
+    setView('dokumen');
+  }
+
+  const navItems: { view: View; label: string; icon: string }[] = [
+    { view: 'beranda', label: 'Beranda', icon: ICONS.home },
+    { view: 'dokumen', label: 'Dokumen', icon: ICONS.doc },
+    { view: 'kapal', label: 'Kapal', icon: ICONS.ship },
+  ];
 
   return (
     <>
-      <nav className="nav">
-        <div className="nav-inner">
-          <div className="nav-brand">ARK<span>IV</span></div>
-          <div className="nav-links">
-            {(['dashboard', 'upload', 'dokumen', 'kapal'] as View[]).map((v) => (
-              <button
-                key={v}
-                type="button"
-                className={`nav-link${view === v ? ' active' : ''}`}
-                onClick={() => setView(v)}
-              >
-                {v === 'dashboard' ? 'Dashboard' : v === 'upload' ? 'Unggah' : v === 'dokumen' ? 'Dokumen' : 'Kapal'}
-                {v === 'dashboard' && alerts.length > 0 && (
-                  <span className="nav-badge">{alerts.length}</span>
+      <header className="topbar">
+        <div className="wrap topbar-in">
+          <div className="logo">
+            <span className="logo-mark"><AnchorIco /></span>ARKIV
+          </div>
+          <nav className="topnav" aria-label="Utama">
+            {navItems.map((item) => (
+              <button key={item.view} type="button"
+                className={view === item.view ? 'active' : ''}
+                onClick={() => setView(item.view)}>
+                {item.label}
+                {item.view === 'beranda' && alerts.length > 0 && (
+                  <span className="nav-badge" aria-label={`${alerts.length} alert`}>
+                    {alerts.length}
+                  </span>
                 )}
               </button>
             ))}
-            <button type="button" className="nav-link" onClick={handleLogout}>
-              Keluar
+          </nav>
+          <div className="top-actions">
+            <button type="button" className="btn-upload-top" onClick={() => setView('upload')}>
+              <Ico d={ICONS.upload} size={18} /> Upload Excel
+            </button>
+            <button type="button" className="alert-bell" onClick={goAlerts}
+              aria-label={alerts.length > 0
+                ? `Lihat ${alerts.length} alert kedaluwarsa` : 'Tidak ada alert'}>
+              <Ico d={ICONS.bell} />
+              {alerts.length > 0 && <span className="bell-badge">{alerts.length}</span>}
+            </button>
+            <button type="button" className="btn-logout" onClick={handleLogout} aria-label="Keluar">
+              <Ico d={ICONS.logout} />
             </button>
           </div>
         </div>
-      </nav>
+      </header>
 
-      {alerts.length > 0 && !loadError && (
-        <div className="ticker">
-          <span className="ticker-item">PERINGATAN</span>
-          <span className="ticker-sep">×</span>
-          {expired.length > 0 && <span className="ticker-item">{expired.length} DOK. KEDALUWARSA</span>}
-          {expired.length > 0 && critical.length > 0 && <span className="ticker-sep">×</span>}
-          {critical.length > 0 && <span className="ticker-item">{critical.length} DOK. KRITIS (≤30 HARI)</span>}
-          {critical.length > 0 && warn.length > 0 && <span className="ticker-sep">×</span>}
-          {warn.length > 0 && <span className="ticker-item">{warn.length} DOK. PERINGATAN (≤90 HARI)</span>}
-        </div>
-      )}
-
-      <main className="main">
+      <main className="wrap">
         {loadError ? (
-          <div className="panel" role="alert">
-            <div className="panel-header"><span className="panel-title">Gagal memuat data</span></div>
-            <div style={{ padding: 24 }}>
-              <p className="issue-msg" style={{ marginBottom: 16 }}>{loadError}</p>
-              <button type="button" className="btn" onClick={loadAll}>Coba Lagi</button>
+          <div style={{ paddingTop: 28 }}>
+            <div className="panel" role="alert">
+              <h3>Gagal memuat data</h3>
+              <p className="panel-sub" style={{ margin: '8px 0 16px' }}>{loadError}</p>
+              <button type="button" className="btn-safety" onClick={loadAll}>Coba lagi</button>
             </div>
           </div>
         ) : (
           <>
-            {totalDocs > docs.length && (
-              <p className="issue-msg" role="status" style={{ marginBottom: 16 }}>
-                Menampilkan {docs.length} dari {totalDocs} dokumen (paling dekat kedaluwarsa dulu).
-              </p>
+            {view === 'beranda' && (
+              <BerandaView
+                docs={docs} ships={ships} totalDocs={totalDocs} loading={loading}
+                alerts={alerts} onSelect={setSelectedDoc}
+                onUpload={() => setView('upload')} onSeeAlerts={goAlerts}
+                onShip={(id) => { setShipFilter(id); setView('dokumen'); }}
+              />
             )}
-            {view === 'dashboard' && (
-              <DashboardView
-                docs={docs} loading={loading} onSelect={setSelectedDoc}
-                expired={expired} critical={critical} warn={warn} soon={soon}
+            {view === 'dokumen' && (
+              <DokumenView
+                docs={docs} ships={ships} totalDocs={totalDocs} loading={loading}
+                onSelect={setSelectedDoc}
+                shipFilter={shipFilter} setShipFilter={setShipFilter}
+                statusFilter={statusFilter} setStatusFilter={setStatusFilter}
               />
             )}
             {view === 'upload' && (
-              <UploadView onDone={() => { loadAll(); setView('dashboard'); }} />
+              <UploadView onDone={() => { loadAll(); setView('beranda'); }} />
             )}
-            {view === 'dokumen' && (
-              <DokumenView docs={docs} ships={ships} loading={loading} onSelect={setSelectedDoc} />
+            {view === 'kapal' && (
+              <KapalView ships={ships} docs={docs} onDone={loadAll}
+                onShip={(id) => { setShipFilter(id); setView('dokumen'); }} />
             )}
-            {view === 'kapal' && <KapalView ships={ships} onDone={loadAll} />}
           </>
         )}
       </main>
 
+      <nav className="bottomnav" aria-label="Utama">
+        <button type="button" className={view === 'beranda' ? 'active' : ''}
+          onClick={() => setView('beranda')}>
+          <Ico d={ICONS.home} />Beranda
+          {alerts.length > 0 && <span className="bn-badge">{alerts.length}</span>}
+        </button>
+        <button type="button" className={view === 'dokumen' ? 'active' : ''}
+          onClick={() => setView('dokumen')}>
+          <Ico d={ICONS.doc} />Dokumen
+        </button>
+        <button type="button" className={view === 'upload' ? 'active' : ''}
+          onClick={() => setView('upload')} aria-label="Upload Excel">
+          <span className="fab"><Ico d={ICONS.plus} size={26} /></span>Upload
+        </button>
+        <button type="button" className={view === 'kapal' ? 'active' : ''}
+          onClick={() => setView('kapal')}>
+          <Ico d={ICONS.ship} />Kapal
+        </button>
+        <button type="button" onClick={handleLogout}>
+          <Ico d={ICONS.logout} />Keluar
+        </button>
+      </nav>
+
       {selectedDoc && (
-        <DocModal
+        <DocSheet
           doc={selectedDoc}
           onClose={() => setSelectedDoc(null)}
           onDelete={() => { loadAll(); setSelectedDoc(null); }}
@@ -218,128 +317,526 @@ function LoginView({ configError }: { configError: string }) {
   }
 
   return (
-    <main className="main">
-      <div className="login-wrap">
-        <div className="section-eyebrow">ARKIV — MASUK</div>
-        <div className="panel">
-          <div className="panel-header"><span className="panel-title">Login</span></div>
-          <form onSubmit={handleLogin} style={{ padding: 24 }}>
-            <div className="form-group">
-              <label className="form-label" htmlFor="login-email">Email</label>
-              <input
-                id="login-email" className="form-input" type="email" required
-                autoComplete="username" value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-            <div className="form-group">
-              <label className="form-label" htmlFor="login-password">Password</label>
-              <input
-                id="login-password" className="form-input" type="password" required
-                autoComplete="current-password" value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
-            {error && (
-              <p className="error-banner" role="alert">{error}</p>
-            )}
-            <button type="submit" className="btn" disabled={loading} style={{ width: '100%', justifyContent: 'center' }}>
-              {loading ? 'Memproses…' : 'Masuk'}
-            </button>
-          </form>
+    <main className="login">
+      <div className="login-in">
+        <div className="logo">
+          <span className="logo-mark"><AnchorIco size={22} /></span>ARKIV
         </div>
+        <h2>Dokumen kru, terpantau sebelum habis.</h2>
+        <p>
+          Paspor diperingatkan 6 bulan sebelum kedaluwarsa, dokumen lain
+          3 bulan sebelum kedaluwarsa.
+        </p>
+        <form onSubmit={handleLogin}>
+          <div>
+            <label htmlFor="login-email">Email</label>
+            <input id="login-email" type="email" required autoComplete="username"
+              placeholder="admin@perusahaan.id" value={email}
+              onChange={(e) => setEmail(e.target.value)} />
+          </div>
+          <div>
+            <label htmlFor="login-password">Password</label>
+            <input id="login-password" type="password" required
+              autoComplete="current-password" placeholder="Password"
+              value={password} onChange={(e) => setPassword(e.target.value)} />
+          </div>
+          {error && <p className="login-error" role="alert">{error}</p>}
+          <button type="submit" className="btn-login" disabled={loading}>
+            {loading ? 'Memproses…' : 'Masuk'}
+          </button>
+        </form>
+        <svg className="waves" viewBox="0 0 400 40" fill="none" aria-hidden="true">
+          <path d="M0 20 Q 25 5 50 20 T 100 20 T 150 20 T 200 20 T 250 20 T 300 20 T 350 20 T 400 20"
+            stroke="#ffc21c" strokeWidth="2.5" />
+          <path d="M0 32 Q 25 17 50 32 T 100 32 T 150 32 T 200 32 T 250 32 T 300 32 T 350 32 T 400 32"
+            stroke="#0e6e8c" strokeWidth="2.5" />
+        </svg>
       </div>
     </main>
   );
 }
 
-// ─── DASHBOARD ────────────────────────────────────────────────────────────────
-function DashboardView({ docs, loading, onSelect, expired, critical, warn, soon }: {
-  docs: DocumentWithStatus[]; loading: boolean;
+// ─── BERANDA ──────────────────────────────────────────────────────────────────
+function BerandaView({ docs, ships, totalDocs, loading, alerts, onSelect, onUpload, onSeeAlerts, onShip }: {
+  docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
+  alerts: DocumentWithStatus[];
   onSelect: (d: DocumentWithStatus) => void;
-  expired: DocumentWithStatus[]; critical: DocumentWithStatus[];
-  warn: DocumentWithStatus[]; soon: DocumentWithStatus[];
+  onUpload: () => void; onSeeAlerts: () => void; onShip: (id: string) => void;
 }) {
-  const statCards = [
-    { label: 'Total Dokumen', num: docs.length, sub: 'entri', danger: false },
-    { label: 'Kedaluwarsa', num: expired.length, sub: 'sudah lewat', danger: true },
-    { label: 'Kritis', num: critical.length, sub: '≤ 30 hari', danger: false },
-    { label: 'Peringatan', num: warn.length, sub: '≤ 90 hari', danger: false },
-    { label: 'Segera', num: soon.length, sub: '≤ 180 hari', danger: false },
-  ];
-  const alertDocs = [...expired, ...critical, ...warn, ...soon];
+  const summary = summarizeAlerts(docs);
+  const now = new Date();
+  const hour = now.getHours();
+  const greeting = hour < 11 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang'
+    : hour < 19 ? 'Selamat sore' : 'Selamat malam';
+  const monthName = now.toLocaleDateString('id-ID', { month: 'short', year: 'numeric' });
+  const urgent = alerts[0];
+  const healthyPct = docs.length === 0 ? 100
+    : Math.round(((docs.length - alerts.length) / docs.length) * 100);
+
+  // Strip kalender: dokumen habis per bulan, 6 bulan ke depan.
+  const calMonths = useMemo(() => {
+    const out: { label: string; year: string; count: number }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+      const count = docs.filter((doc) => {
+        if (doc.days_left < 0) return false;
+        const [y, m] = doc.berlaku.split('-').map(Number);
+        return y === d.getFullYear() && m === d.getMonth() + 1;
+      }).length;
+      out.push({
+        label: d.toLocaleDateString('id-ID', { month: 'short' }),
+        year: String(d.getFullYear()), count,
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docs]);
+  const calMax = Math.max(1, ...calMonths.map((m) => m.count));
 
   return (
     <>
-      <div className="section-eyebrow">SPEK-01 — RINGKASAN</div>
-      {loading ? (
-        <div className="stat-grid">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="stat-card">
-              <div className="skeleton" style={{ height: 48, marginBottom: 8 }} />
-              <div className="skeleton" style={{ height: 12 }} />
-            </div>
-          ))}
+      <div className="greet">
+        <div>
+          <h1>{greeting}, Admin</h1>
+          <p>
+            {loading ? 'Memuat dokumen…'
+              : docs.length === 0 ? 'Belum ada dokumen. Upload master data Excel untuk mulai memantau.'
+              : summary.total === 0 ? 'Semua dokumen aman, tidak ada yang masuk jendela peringatan.'
+              : `${summary.expired} dokumen sudah lewat, ${summary.critical} kritis dalam 30 hari` +
+                (summary.passportSoon > 0
+                  ? `, ${summary.passportSoon} paspor masuk peringatan 6 bulan.` : '.')}
+          </p>
+        </div>
+        <div className="date-chip" aria-hidden="true">
+          <b>{now.getDate()}</b><span>{monthName}</span>
+        </div>
+      </div>
+
+      <div className="bento">
+        <section className="hero" aria-label="Perlu tindakan">
+          {loading ? (
+            <>
+              <span className="kicker calm">Memuat</span>
+              <h2>Memeriksa masa berlaku…</h2>
+            </>
+          ) : urgent ? (
+            <>
+              <span className="kicker"><Ico d={ICONS.alert} size={15} /> Perlu tindakan</span>
+              <h2>{summary.total} dokumen tidak bisa menunggu</h2>
+              <p className="sub">
+                Yang paling mendesak tampil di sini. Ketuk untuk lihat detail
+                dan urus perpanjangannya.
+              </p>
+              <button type="button" className="hero-doc" onClick={() => onSelect(urgent)}>
+                <span className={`hero-days${urgent.days_left >= 0 ? ' soonish' : ''}`}>
+                  <b>{daysShort(urgent.days_left).big}</b>
+                  <span>{daysShort(urgent.days_left).small}</span>
+                </span>
+                <span>
+                  <h3>{urgent.jenis} {urgent.crew?.name ?? ''}</h3>
+                  <p>
+                    {urgent.crew?.jabatan ? `${urgent.crew.jabatan}, ` : ''}
+                    {urgent.crew?.ships?.name ?? 'Tanpa kapal'} — habis {formatDate(urgent.berlaku)}
+                  </p>
+                </span>
+                <span className="chev"><Ico d={ICONS.chev} /></span>
+              </button>
+              {alerts.length > 1 && (
+                <div className="hero-next">
+                  {alerts.slice(1, 4).map((d) => (
+                    <button key={d.id} type="button" onClick={() => onSelect(d)}>
+                      {d.jenis} {d.crew?.name?.split(' ')[0] ?? ''}{' '}
+                      <b>{d.days_left < 0
+                        ? `${Math.abs(d.days_left)} hari lewat`
+                        : `${d.days_left} hari lagi`}</b>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : docs.length === 0 ? (
+            <>
+              <span className="kicker calm">Mulai di sini</span>
+              <h2>Upload master data Excel kru</h2>
+              <p className="sub">
+                Sistem membaca nama kolom, memeriksa tanggal, data kosong, dan
+                duplikasi, lalu menampilkan preview sebelum data disimpan.
+              </p>
+              <button type="button" className="hero-cta" onClick={onUpload}>
+                <Ico d={ICONS.upload} size={18} /> Upload Excel
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="kicker calm"><Ico d={ICONS.shield} size={15} /> Semua aman</span>
+              <h2>Tidak ada dokumen yang perlu diurus</h2>
+              <p className="sub">
+                Paspor diperingatkan 6 bulan sebelum habis, dokumen lain
+                3 bulan sebelum habis. Saat ini tidak ada yang masuk jendela itu.
+              </p>
+            </>
+          )}
+        </section>
+
+        <div className="tile tile-stat">
+          <span className="lbl"><Ico d={ICONS.doc} size={16} /> Dokumen terpantau</span>
+          <span className="big num">{totalDocs}</span>
+          <span className="note">
+            {docs.length - alerts.length} di luar jendela peringatan
+            {totalDocs > docs.length ? ` dari ${docs.length} terdekat kadaluwarsa` : ''}
+          </span>
+        </div>
+        <button type="button" className="tile tile-upload" onClick={onUpload}>
+          <Ico d={ICONS.upload} size={26} />
+          <span>
+            <span className="big">Upload Excel kru</span>
+            <span className="note" style={{ display: 'block' }}>
+              Preview dan pemeriksaan dulu, baru simpan
+            </span>
+          </span>
+        </button>
+
+        <section className="tile cal" aria-label="Kepadatan masa berlaku">
+          <h3>Kepadatan masa berlaku</h3>
+          <p className="cal-sub">
+            Jumlah dokumen yang habis per bulan, 6 bulan ke depan.
+            Bulan padat berarti jadwal perpanjangan menumpuk.
+          </p>
+          <div className="cal-grid">
+            {calMonths.map((m) => (
+              <div key={`${m.label}-${m.year}`} className="cal-col">
+                <span className="cal-count num">{m.count}</span>
+                <div
+                  className={`cal-bar${m.count >= calMax && m.count > 2 ? ' hot' : m.count > 1 ? ' mid' : ''}`}
+                  style={{ height: 18 + (m.count / calMax) * 74 }}
+                />
+                <span className="cal-mon">{m.label}<span>{m.year}</span></span>
+              </div>
+            ))}
+          </div>
+        </section>
+        <div className="tile tile-stat tile-health">
+          <span className="lbl"><Ico d={ICONS.shield} size={16} /> Kesehatan armada</span>
+          <span className="big num">{healthyPct}%</span>
+          <span className="note">Dokumen di luar jendela peringatan dari yang terpantau</span>
+        </div>
+      </div>
+
+      <AlertCenter
+        alerts={alerts} docsLoaded={docs.length} totalDocs={totalDocs}
+        loading={loading} onSelect={onSelect} onSeeAll={onSeeAlerts}
+      />
+
+      <div className="sec-head">
+        <div>
+          <h2>Kapal</h2>
+          <p>Ketuk kapal untuk menyaring dokumennya</p>
+        </div>
+      </div>
+      {ships.length === 0 ? (
+        <div className="empty">
+          <h3>Belum ada kapal</h3>
+          <p>Kapal dibuat otomatis saat impor Excel, atau tambah manual di menu Kapal.</p>
         </div>
       ) : (
-        <div className="stat-grid">
-          {statCards.map((s, i) => (
-            <div key={s.label} className={`stat-card${s.danger ? ' danger' : ''}`}>
-              <div style={{ fontFamily: 'var(--mono)', fontSize: '0.58rem', letterSpacing: '.1em', textTransform: 'uppercase', marginBottom: 8, opacity: 0.5 }}>
-                0{i + 1}
-              </div>
-              <div className="stat-num">{s.num}</div>
-              <div className="stat-label">{s.label}</div>
-              <div className="stat-num-label">{s.sub}</div>
-            </div>
-          ))}
+        <div className="ships">
+          {ships.map((ship) => {
+            const shipDocs = docs.filter((d) => d.crew?.ship_id === ship.id);
+            const shipAlerts = shipDocs.filter(isAlert);
+            const pct = shipDocs.length === 0 ? 100
+              : Math.round(((shipDocs.length - shipAlerts.length) / shipDocs.length) * 100);
+            const expiredCount = shipDocs.filter((d) => d.days_left < 0).length;
+            return (
+              <button key={ship.id} type="button" className="ship" onClick={() => onShip(ship.id)}>
+                <span className="ship-top">
+                  <span>
+                    <h3>{ship.name}</h3>
+                    <span className="type">{ship.type ?? 'Kapal'}{ship.flag ? `, ${ship.flag}` : ''}</span>
+                  </span>
+                  <Ring pct={pct} color={pct >= 80 ? 'var(--ok)' : pct >= 50 ? 'var(--warn)' : 'var(--expired)'}>
+                    <span className="pct num">{pct}%</span>
+                  </Ring>
+                </span>
+                <span className="ship-meta">
+                  <span><b className="num">{shipDocs.length}</b> dokumen</span>
+                  <span><b className="num">{shipAlerts.length}</b> alert</span>
+                </span>
+                <span className={`ship-alert${expiredCount > 0 ? ' bad' : shipAlerts.length > 0 ? ' warnbg' : ' good'}`}>
+                  <Ico d={expiredCount > 0 || shipAlerts.length > 0 ? ICONS.alert : ICONS.shield} size={16} />
+                  {shipDocs.length === 0 ? 'Belum ada dokumen'
+                    : expiredCount > 0 ? `${expiredCount} dokumen sudah lewat`
+                    : shipAlerts.length > 0 ? `${shipAlerts.length} masuk jendela peringatan`
+                    : 'Semua dokumen aman'}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
+    </>
+  );
+}
 
-      <div className="section-eyebrow">SPEK-02 — DOKUMEN PERLU PERHATIAN</div>
-      <div className="panel">
-        <div className="panel-header">
-          <span className="panel-title">Daftar Peringatan</span>
-          <span className="chip chip-expired">{alertDocs.length} entri</span>
+// ─── ALERT CENTER ─────────────────────────────────────────────────────────────
+function AlertCenter({ alerts, docsLoaded, totalDocs, loading, onSelect, onSeeAll }: {
+  alerts: DocumentWithStatus[]; docsLoaded: number; totalDocs: number; loading: boolean;
+  onSelect: (d: DocumentWithStatus) => void; onSeeAll: () => void;
+}) {
+  const [notifState, setNotifState] = useState<string>('');
+
+  async function enableNotifications() {
+    if (!('Notification' in window)) {
+      setNotifState('Browser ini tidak mendukung notifikasi.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      setNotifState('Izin notifikasi tidak diberikan. Alert tetap tampil di halaman ini.');
+      return;
+    }
+    setNotifState('Notifikasi browser aktif untuk alert kedaluwarsa.');
+    if (alerts.length > 0) {
+      const top = alerts[0];
+      new Notification(`ARKIV: ${alerts.length} dokumen perlu perhatian`, {
+        body: `${top.jenis} ${top.crew?.name ?? ''} — ${alertReason(top)}`,
+      });
+    }
+  }
+
+  return (
+    <>
+      <div className="sec-head">
+        <div>
+          <h2>Alert kedaluwarsa</h2>
+          <p>
+            Sudah lewat dan yang masuk jendela peringatan: paspor 6 bulan,
+            dokumen lain 3 bulan sebelum habis.
+          </p>
         </div>
-        {loading ? (
-          <div className="empty-state"><div className="empty-label">Memuat…</div></div>
-        ) : alertDocs.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-icon">✓</div>
-            <div className="empty-label">
-              {docs.length === 0 ? 'Belum ada dokumen' : 'Semua dokumen aman'}
-            </div>
-          </div>
-        ) : (
-          alertDocs.map((doc) => (
-            <DocRow key={doc.id} doc={doc} onClick={() => onSelect(doc)} />
-          ))
+        {alerts.length > 10 && (
+          <button type="button" className="clear-filter" onClick={onSeeAll}>
+            Lihat semua {alerts.length} alert
+          </button>
         )}
+      </div>
+      {loading ? (
+        <div className="empty"><h3>Memuat alert…</h3></div>
+      ) : alerts.length === 0 ? (
+        <div className="empty">
+          <h3>Tidak ada alert</h3>
+          <p>Tidak ada dokumen yang sudah lewat atau masuk jendela peringatan.</p>
+        </div>
+      ) : (
+        <div className="alert-panel">
+          {alerts.slice(0, 10).map((doc) => {
+            const level = alertLevel(doc) ?? 'warning';
+            const ds = daysShort(doc.days_left);
+            return (
+              <button key={doc.id} type="button" className="alert-row" onClick={() => onSelect(doc)}>
+                <span className={`alert-ico ${level}`}><Ico d={ICONS.alert} size={20} /></span>
+                <span className="alert-main">
+                  <h3>{doc.jenis} — {doc.crew?.name ?? 'Tanpa nama'}</h3>
+                  <p>
+                    {doc.crew?.ships?.name ?? 'Tanpa kapal'} · {alertReason(doc)} ·
+                    habis {formatDate(doc.berlaku)}
+                  </p>
+                </span>
+                <span className="alert-side">
+                  <b className="num">{ds.big}</b><span>{ds.small}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {totalDocs > docsLoaded && (
+        <p className="alert-note" role="status">
+          Alert dihitung dari {docsLoaded} dokumen terdekat kadaluwarsa
+          dari total {totalDocs} dokumen.
+        </p>
+      )}
+      <div>
+        <button type="button" className="btn-notif" onClick={enableNotifications}>
+          <Ico d={ICONS.bell} size={17} /> Aktifkan notifikasi browser
+        </button>
+        {notifState && <p className="alert-note" role="status">{notifState}</p>}
       </div>
     </>
   );
 }
 
-// ─── DOC ROW ──────────────────────────────────────────────────────────────────
+// ─── KARTU SERTIFIKAT (arah B di dalam struktur C) ───────────────────────────
+const STAMP_LABEL: Record<AlertStatus, string> = {
+  EXPIRED: 'LEWAT', CRITICAL: 'KRITIS', WARN: 'PERHATIAN', SOON: 'SEGERA', OK: 'AMAN',
+};
+
 function DocRow({ doc, onClick }: { doc: DocumentWithStatus; onClick: () => void }) {
-  const crewName = doc.crew?.name ?? '-';
-  const shipName = doc.crew?.ships?.name;
+  const st = doc.status.toLowerCase();
+  const daysText = doc.days_left < 0
+    ? `lewat ${Math.abs(doc.days_left)} hari`
+    : doc.days_left === 0 ? 'habis hari ini'
+    : `${doc.days_left} hari lagi`;
   return (
-    <button type="button" className="doc-row doc-row-btn" onClick={onClick}>
-      <span className={`doc-dot dot-${doc.status.toLowerCase()}`} aria-hidden="true" />
-      <span className="doc-name">{crewName}</span>
-      <span className="doc-meta">
-        {doc.jenis}{doc.nomor ? ` · ${doc.nomor}` : ''}{shipName ? ` · ${shipName}` : ''}
+    <button type="button" className="cert" onClick={onClick}
+      aria-label={`${doc.jenis} ${doc.crew?.name ?? ''}, ${STAMP_LABEL[doc.status]}, ${daysText}`}>
+      <span className="serial">
+        <span>NO. SERI {doc.nomor ?? '—'}</span>
+        <span className="issuer">{(doc.penerbit ?? '').toUpperCase()}</span>
       </span>
-      <span className="doc-meta">{formatDate(doc.berlaku)}</span>
-      <span className={`doc-days days-${doc.status.toLowerCase()}`}>
-        {daysLeftLabel(doc.days_left)}
+      <span className={`stamp ${st}`} aria-hidden="true">{STAMP_LABEL[doc.status]}</span>
+      <span className="jenis" style={{ display: 'block' }}>{doc.jenis}</span>
+      <span className="nama" style={{ display: 'block' }}>{doc.crew?.name ?? 'Tanpa nama'}</span>
+      <span className="jabatan" style={{ display: 'block' }}>
+        {doc.crew?.jabatan ?? 'Kru'}
+        {doc.crew?.ships?.name ? ` · ${doc.crew.ships.name}` : ''}
+        {isPassport(doc.jenis) ? ' · peringatan 6 bulan' : ''}
       </span>
-      <span className={`chip chip-${doc.status.toLowerCase()}`}>
-        {statusLabel(doc.status)}
+      <span className="valid">
+        <span>
+          <span className="cap" style={{ display: 'block' }}>Berlaku sampai</span>
+          <span className="date">{formatDate(doc.berlaku)}</span>
+        </span>
+        <span className={`days ${st}`}>{daysText}</span>
       </span>
     </button>
+  );
+}
+
+// ─── DOKUMEN ──────────────────────────────────────────────────────────────────
+const PAGE_SIZE = 20;
+
+function DokumenView({ docs, ships, totalDocs, loading, onSelect, shipFilter, setShipFilter, statusFilter, setStatusFilter }: {
+  docs: DocumentWithStatus[]; ships: Ship[]; totalDocs: number; loading: boolean;
+  onSelect: (d: DocumentWithStatus) => void;
+  shipFilter: string; setShipFilter: (v: string) => void;
+  statusFilter: StatusFilter; setStatusFilter: (v: StatusFilter) => void;
+}) {
+  const [q, setQ] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [page, setPage] = useState(0);
+  const types = useMemo(
+    () => Array.from(new Set(docs.map((d) => d.jenis))).sort(),
+    [docs],
+  );
+  const alertCount = useMemo(() => docs.filter(isAlert).length, [docs]);
+
+  const filtered = useMemo(() => docs.filter((d) => {
+    const needle = q.trim().toLowerCase();
+    const matchQ = !needle
+      || (d.crew?.name ?? '').toLowerCase().includes(needle)
+      || (d.nomor ?? '').toLowerCase().includes(needle)
+      || d.jenis.toLowerCase().includes(needle)
+      || (d.crew?.ships?.name ?? '').toLowerCase().includes(needle);
+    const matchS = !statusFilter
+      || (statusFilter === 'ALERT' ? isAlert(d) : d.status === statusFilter);
+    const matchT = !typeFilter || d.jenis === typeFilter;
+    const matchShip = !shipFilter || d.crew?.ship_id === shipFilter;
+    return matchQ && matchS && matchT && matchShip;
+  }), [docs, q, statusFilter, typeFilter, shipFilter]);
+
+  useEffect(() => { setPage(0); }, [q, statusFilter, typeFilter, shipFilter]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageDocs = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
+  return (
+    <>
+      <div className="greet">
+        <div>
+          <h1>Dokumen</h1>
+          <p>
+            {filtered.length} dari {docs.length} dokumen terpantau
+            {totalDocs > docs.length
+              ? ` (${docs.length} terdekat kadaluwarsa dari total ${totalDocs})` : ''}.
+            Filter &ldquo;Akan kadaluwarsa&rdquo; memakai jendela paspor 6 bulan,
+            dokumen lain 3 bulan.
+          </p>
+        </div>
+      </div>
+
+      <div className="searchbar">
+        <label className="search">
+          <Ico d={ICONS.search} size={19} />
+          <span className="visually-hidden">Cari dokumen</span>
+          <input placeholder="Nama kru, nomor, jenis, kapal…" value={q}
+            onChange={(e) => setQ(e.target.value)} />
+        </label>
+        <label>
+          <span className="visually-hidden">Filter kapal</span>
+          <select className="select-ctl" value={shipFilter}
+            onChange={(e) => setShipFilter(e.target.value)}>
+            <option value="">Semua kapal</option>
+            {ships.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+        <label>
+          <span className="visually-hidden">Filter jenis dokumen</span>
+          <select className="select-ctl" value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}>
+            <option value="">Semua jenis</option>
+            {types.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <div className="chips" role="group" aria-label="Filter status">
+        <button type="button" className={`chip${!statusFilter ? ' active' : ''}`}
+          onClick={() => setStatusFilter('')}>
+          Semua <span className="n num">{docs.length}</span>
+        </button>
+        <button type="button" className={`chip${statusFilter === 'ALERT' ? ' active' : ''}`}
+          onClick={() => setStatusFilter(statusFilter === 'ALERT' ? '' : 'ALERT')}>
+          <span className="dot" style={{ background: 'var(--expired)' }} />
+          Akan kadaluwarsa <span className="n num">{alertCount}</span>
+        </button>
+        {(Object.keys(STATUS_LABEL) as AlertStatus[]).map((s) => (
+          <button key={s} type="button"
+            className={`chip${statusFilter === s ? ' active' : ''}`}
+            onClick={() => setStatusFilter(statusFilter === s ? '' : s)}>
+            <span className="dot" style={{ background: STATUS_COLOR[s] }} />
+            {STATUS_LABEL[s]}{' '}
+            <span className="n num">{docs.filter((d) => d.status === s).length}</span>
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="doc-list" aria-label="Memuat dokumen">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="doc"><div className="skeleton" style={{ flex: 1, height: 44 }} /></div>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="empty">
+          <h3>{docs.length === 0 ? 'Belum ada dokumen' : 'Tidak ada yang cocok'}</h3>
+          <p>
+            {docs.length === 0
+              ? 'Upload master data Excel untuk mulai memantau masa berlaku.'
+              : 'Coba longgarkan pencarian atau filternya.'}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="doc-list">
+            {pageDocs.map((doc) => (
+              <DocRow key={doc.id} doc={doc} onClick={() => onSelect(doc)} />
+            ))}
+          </div>
+          {pageCount > 1 && (
+            <div className="pager">
+              <button type="button" disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}>
+                Sebelumnya
+              </button>
+              <span>Halaman {page + 1} dari {pageCount}</span>
+              <button type="button" disabled={page >= pageCount - 1}
+                onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>
+                Berikutnya
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </>
   );
 }
 
@@ -358,6 +855,23 @@ const ROLES = [
   { value: 'ket', label: 'Keterangan' },
 ];
 
+const ISSUE_TAG: Record<string, { label: string; cls: string }> = {
+  invalid_date: { label: 'Tanggal invalid', cls: 'error' },
+  empty_required: { label: 'Data kosong', cls: 'error' },
+  duplicate_file: { label: 'Duplikat di file', cls: 'warn' },
+  duplicate_db: { label: 'Sudah di database', cls: 'info' },
+  missing_name: { label: 'Kolom belum dipetakan', cls: 'error' },
+  missing_jenis: { label: 'Kolom belum dipetakan', cls: 'error' },
+  missing_date: { label: 'Kolom belum dipetakan', cls: 'error' },
+};
+
+type ImportResult = {
+  inserted: number;
+  skipped: { row: number; reason: string }[];
+  warning?: string;
+  summary?: UploadPreview['summary'];
+};
+
 function UploadView({ onDone }: { onDone: () => void }) {
   const [drag, setDrag] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -365,13 +879,18 @@ function UploadView({ onDone }: { onDone: () => void }) {
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<'append' | 'replace'>('append');
   const [loading, setLoading] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<{
-    inserted: number;
-    skipped: { row: number; reason: string }[];
-    warning?: string;
-  } | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
   const [fileB64, setFileB64] = useState('');
+  const suppressRecheck = useRef(false);
+
+  async function requestPreview(f: File, withMapping?: Record<string, string>) {
+    const form = new FormData();
+    form.append('file', f);
+    if (withMapping) form.append('mapping', JSON.stringify(withMapping));
+    return apiJson<UploadPreview>('/api/upload', { method: 'POST', body: form });
+  }
 
   async function handleFile(f: File) {
     setError('');
@@ -387,16 +906,18 @@ function UploadView({ onDone }: { onDone: () => void }) {
     setFile(f);
     setLoading(true);
     try {
-      const form = new FormData();
-      form.append('file', f);
-      const data = await apiJson<UploadPreview>('/api/upload', { method: 'POST', body: form });
+      const data = await requestPreview(f);
+      suppressRecheck.current = true;
       setPreview(data);
       setMapping(data.mapping ?? {});
       const buf = await f.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let binary = '';
-      for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(
+          null, Array.from(bytes.subarray(i, i + chunk)),
+        );
       }
       setFileB64(btoa(binary));
     } catch (e) {
@@ -407,6 +928,30 @@ function UploadView({ onDone }: { onDone: () => void }) {
     }
   }
 
+  // Mapping diubah user -> periksa ulang di server supaya ringkasan,
+  // tanda per baris, dan duplikat selalu sesuai pemetaan terbaru.
+  useEffect(() => {
+    if (!preview || !file) return;
+    if (suppressRecheck.current) {
+      suppressRecheck.current = false;
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setRechecking(true);
+      try {
+        const data = await requestPreview(file, mapping);
+        setPreview(data);
+        setError('');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Gagal memeriksa ulang file.');
+      } finally {
+        setRechecking(false);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapping]);
+
   async function handleConfirm() {
     if (mode === 'replace' && !confirm(
       'Mode Ganti Semua: dokumen lama dihapus setelah data baru berhasil disimpan. Lanjutkan?',
@@ -414,11 +959,7 @@ function UploadView({ onDone }: { onDone: () => void }) {
     setLoading(true);
     setError('');
     try {
-      const data = await apiJson<{
-        inserted: number;
-        skipped: { row: number; reason: string }[];
-        warning?: string;
-      }>('/api/confirm', {
+      const data = await apiJson<ImportResult>('/api/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ file_b64: fileB64, mapping, mode }),
@@ -432,41 +973,67 @@ function UploadView({ onDone }: { onDone: () => void }) {
   }
 
   if (result) return (
-    <div>
-      <div className="section-eyebrow">HASIL IMPOR</div>
+    <>
+      <div className="greet"><div>
+        <h1>Hasil impor</h1>
+        <p>Baris yang bermasalah dilewati dan dilaporkan, tidak ikut disimpan.</p>
+      </div></div>
       <div className="panel">
-        <div style={{ padding: 24 }}>
-          <div className="spec-row">
-            <span className="spec-label">Berhasil disimpan</span>
-            <span className="spec-value" style={{ color: 'var(--green)' }}>{result.inserted} baris</span>
-          </div>
-          <div className="spec-row">
-            <span className="spec-label">Dilewati</span>
-            <span className="spec-value">{result.skipped.length} baris</span>
-          </div>
-          {result.warning && <p className="error-banner" role="alert">{result.warning}</p>}
-          {result.skipped.length > 0 && (
-            <div style={{ marginTop: 16 }}>
-              {result.skipped.slice(0, 10).map((s) => (
-                <div key={s.row} className="issue-card">
-                  <div className="issue-type error">Baris {s.row}</div>
-                  <div className="issue-msg">{s.reason}</div>
-                </div>
-              ))}
-            </div>
+        <div className="summary-grid">
+          <div className="summary-cell good"><b className="num">{result.inserted}</b><span>Berhasil disimpan</span></div>
+          <div className="summary-cell warnish"><b className="num">{result.skipped.length}</b><span>Dilewati</span></div>
+          {result.summary && (
+            <div className="summary-cell"><b className="num">{result.summary.total_rows}</b><span>Total baris di file</span></div>
           )}
-          <div style={{ marginTop: 20 }}>
-            <button type="button" className="btn" onClick={onDone}>Kembali ke Dashboard</button>
+        </div>
+        {result.warning && <p className="error-banner" role="alert">{result.warning}</p>}
+        {result.skipped.length > 0 && (
+          <div className="issue-list">
+            {result.skipped.slice(0, 20).map((s) => (
+              <div key={s.row} className="issue-card">
+                <span className="issue-tag warn">Baris {s.row}</span>
+                <span className="issue-msg">{s.reason}</span>
+              </div>
+            ))}
+            {result.skipped.length > 20 && (
+              <p className="alert-note">…dan {result.skipped.length - 20} baris dilewati lainnya.</p>
+            )}
           </div>
+        )}
+        <div style={{ marginTop: 20 }}>
+          <button type="button" className="btn-safety" onClick={onDone}>
+            Kembali ke Beranda
+          </button>
         </div>
       </div>
-    </div>
+    </>
   );
 
+  const mappedRoles = new Set(Object.values(mapping).filter(Boolean));
+  const mappingComplete = mappedRoles.has('nama') && mappedRoles.has('jenis') && mappedRoles.has('berlaku');
+  const summary = preview?.summary;
+  // Tanda baris preview: error (invalid/kosong) lebih berat dari duplikat.
+  const rowSeverity = new Map<number, 'bad' | 'warn'>();
+  for (const iss of preview?.issues ?? []) {
+    if (iss.row < 2) continue;
+    if (iss.type === 'invalid_date' || iss.type === 'empty_required') {
+      rowSeverity.set(iss.row, 'bad');
+    } else if (!rowSeverity.has(iss.row)) {
+      rowSeverity.set(iss.row, 'warn');
+    }
+  }
+
   return (
-    <div>
-      <div className="section-eyebrow">SPEK-03 — UNGGAH MASTER DATA</div>
+    <>
+      <div className="greet"><div>
+        <h1>Upload master data</h1>
+        <p>
+          Sistem membaca nama kolom, memeriksa format tanggal, data kosong,
+          dan duplikasi di file maupun database. Preview dulu, baru disimpan.
+        </p>
+      </div></div>
       {error && <p className="error-banner" role="alert">{error}</p>}
+
       {!preview && (
         <div
           className={`drop-zone${drag ? ' drag-over' : ''}`}
@@ -478,11 +1045,11 @@ function UploadView({ onDone }: { onDone: () => void }) {
             if (f) handleFile(f);
           }}
         >
-          <div className="drop-icon" aria-hidden="true">📄</div>
-          <div className="drop-label">Seret file Excel ke sini</div>
-          <div className="drop-hint">.xlsx, maksimum 5 MB — sheet pertama yang dibaca</div>
-          <label className="btn" htmlFor="file-input" style={{ marginTop: 16, cursor: 'pointer' }}>
-            Pilih File
+          <Ico d={ICONS.upload} size={34} />
+          <h3>Seret file Excel ke sini</h3>
+          <p>.xlsx, maksimum 5 MB, maksimum 5.000 baris — sheet pertama yang dibaca</p>
+          <label className="btn-safety" htmlFor="file-input" style={{ cursor: 'pointer' }}>
+            Pilih file
           </label>
           <input
             id="file-input" type="file" accept=".xlsx" className="visually-hidden"
@@ -491,25 +1058,47 @@ function UploadView({ onDone }: { onDone: () => void }) {
         </div>
       )}
 
-      {loading && (
-        <div style={{ padding: 24, textAlign: 'center', fontFamily: 'var(--mono)', fontSize: '0.7rem', color: 'var(--muted)' }}>
-          Memproses file…
-        </div>
+      {loading && !preview && (
+        <div className="empty" style={{ marginTop: 16 }}><h3>Memeriksa file…</h3></div>
       )}
 
-      {preview && !loading && (
+      {preview && (
         <>
-          <div className="panel" style={{ marginTop: 24 }}>
-            <div className="panel-header">
-              <span className="panel-title">Pemetaan Kolom — {file?.name}</span>
-              <span className="doc-meta">{preview.total_rows} baris data</span>
-            </div>
-            <div style={{ padding: '12px 20px' }}>
+          <div className="panel">
+            <h3>Hasil pemeriksaan — {file?.name}</h3>
+            <p className="panel-sub">
+              {rechecking ? 'Memeriksa ulang dengan pemetaan terbaru…'
+                : 'Belum ada yang disimpan. Periksa ringkasan dan pemetaan kolom di bawah.'}
+            </p>
+            {summary && (
+              <div className="summary-grid">
+                <div className="summary-cell"><b className="num">{summary.total_rows}</b><span>Total baris</span></div>
+                <div className="summary-cell good"><b className="num">{summary.valid_rows}</b><span>Valid, siap disimpan</span></div>
+                <div className="summary-cell bad"><b className="num">{summary.invalid_date_rows}</b><span>Tanggal tidak valid</span></div>
+                <div className="summary-cell bad"><b className="num">{summary.empty_rows}</b><span>Data penting kosong</span></div>
+                <div className="summary-cell warnish"><b className="num">{summary.duplicate_file_rows}</b><span>Duplikat di dalam file</span></div>
+                <div className="summary-cell warnish"><b className="num">{summary.duplicate_db_rows}</b><span>Sudah ada di database</span></div>
+              </div>
+            )}
+            <p className="alert-note">
+              Baris tanggal invalid, data kosong, dan duplikat di file tidak ikut
+              disimpan. Duplikat database dilewati pada mode Tambah, digantikan
+              pada mode Ganti Semua.
+            </p>
+          </div>
+
+          <div className="panel">
+            <h3>Pemetaan kolom</h3>
+            <p className="panel-sub">
+              Nama kolom terdeteksi otomatis. Ubah bila perlu — pemeriksaan
+              langsung diulang.
+            </p>
+            <div style={{ marginTop: 8 }}>
               {preview.columns.map((col, i) => (
                 <div key={col.name} className="mapping-row">
                   <label className="mapping-col-name" htmlFor={`mapping-${i}`}>
-                    {col.name}
-                    <span style={{ color: 'var(--muted)', marginLeft: 6 }}>({col.empty_count} kosong)</span>
+                    {col.name || '(tanpa nama)'}
+                    <small>{col.empty_count} sel kosong dari {preview.total_rows} baris</small>
                   </label>
                   <select
                     id={`mapping-${i}`} className="mapping-select"
@@ -521,152 +1110,97 @@ function UploadView({ onDone }: { onDone: () => void }) {
                 </div>
               ))}
             </div>
+            {!mappingComplete && (
+              <p className="error-banner" role="alert" style={{ marginTop: 14, marginBottom: 0 }}>
+                Kolom Nama Crew, Jenis Dokumen, dan Tanggal Berlaku wajib dipetakan
+                sebelum bisa disimpan.
+              </p>
+            )}
           </div>
 
           {preview.issues.length > 0 && (
-            <div style={{ marginTop: 20 }}>
-              <div className="section-eyebrow">ISU TERDETEKSI</div>
-              {preview.issues.slice(0, 20).map((iss, i) => (
-                <div key={i} className="issue-card">
-                  <div className={`issue-type${iss.type === 'invalid_date' || iss.type === 'missing_date' || iss.type === 'missing_name' ? ' error' : ''}`}>
-                    {iss.type.replace('_', ' ').toUpperCase()}
-                  </div>
-                  <div className="issue-msg">{iss.message}</div>
-                </div>
-              ))}
+            <div className="panel">
+              <h3>Isu terdeteksi</h3>
+              <div className="issue-list">
+                {preview.issues.slice(0, 30).map((iss, i) => {
+                  const tag = ISSUE_TAG[iss.type] ?? { label: iss.type, cls: 'warn' };
+                  return (
+                    <div key={i} className="issue-card">
+                      <span className={`issue-tag ${tag.cls}`}>{tag.label}</span>
+                      <span className="issue-msg">{iss.message}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              {(preview.issues.length > 30 || preview.issues_truncated) && (
+                <p className="alert-note">
+                  Daftar isu dipotong untuk tampilan; hitungan lengkap ada di
+                  ringkasan pemeriksaan di atas.
+                </p>
+              )}
             </div>
           )}
 
-          <div className="panel" style={{ marginTop: 20 }}>
-            <div className="panel-header"><span className="panel-title">Preview 20 Baris Pertama</span></div>
-            <div className="table-scroll">
+          <div className="panel">
+            <h3>Preview 20 baris pertama</h3>
+            <p className="panel-sub">Baris merah bermasalah, kuning duplikat.</p>
+            <div className="table-scroll" style={{ marginTop: 12 }}>
               <table>
-                <thead><tr>{preview.columns.map((c) => <th key={c.name}>{c.name}</th>)}</tr></thead>
+                <thead>
+                  <tr><th>Baris</th>{preview.columns.map((c) => <th key={c.name}>{c.name}</th>)}</tr>
+                </thead>
                 <tbody>
-                  {preview.preview_rows.slice(0, 20).map((row, i) => (
-                    <tr key={i}>
-                      {preview.columns.map((c) => (
-                        <td key={c.name} className="td-mono">{row[c.name] ?? '-'}</td>
-                      ))}
-                    </tr>
-                  ))}
+                  {preview.preview_rows.slice(0, 20).map((row, i) => {
+                    const sev = rowSeverity.get(i + 2);
+                    return (
+                      <tr key={i} className={sev === 'bad' ? 'row-bad' : sev === 'warn' ? 'row-warn' : ''}>
+                        <td className="num">{i + 2}</td>
+                        {preview.columns.map((c) => (
+                          <td key={c.name}>{row[c.name] ?? '—'}</td>
+                        ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
 
-          <div style={{ marginTop: 20, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', gap: 8 }} role="group" aria-label="Mode impor">
-              <button type="button" className={`filter-btn${mode === 'append' ? ' on' : ''}`} onClick={() => setMode('append')}>Tambahkan</button>
-              <button type="button" className={`filter-btn${mode === 'replace' ? ' on' : ''}`} onClick={() => setMode('replace')}>Ganti Semua</button>
+          <div className="panel">
+            <h3>Mode simpan</h3>
+            <div className="mode-row" role="group" aria-label="Mode impor">
+              <button type="button" className={`mode${mode === 'append' ? ' selected' : ''}`}
+                onClick={() => setMode('append')} aria-pressed={mode === 'append'}>
+                <b>Tambah</b>
+                <span>Data lama tetap. Duplikat database dilewati.</span>
+              </button>
+              <button type="button" className={`mode${mode === 'replace' ? ' selected' : ''}`}
+                onClick={() => setMode('replace')} aria-pressed={mode === 'replace'}>
+                <b>Ganti semua</b>
+                <span>Data baru disimpan dulu, baru data lama dihapus. Gagal impor, data lama utuh.</span>
+              </button>
             </div>
-            <button type="button" className="btn btn-red" onClick={handleConfirm} disabled={loading}>
-              {loading ? 'Menyimpan…' : 'Simpan ke Database'}
-            </button>
-            <button
-              type="button" className="btn btn-outline"
-              onClick={() => { setFile(null); setPreview(null); setError(''); }}
-            >
-              Batal
-            </button>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" className="btn-safety" onClick={handleConfirm}
+                disabled={loading || rechecking || !mappingComplete}>
+                {loading ? 'Menyimpan…' : `Simpan ${summary?.valid_rows ?? 0} baris valid`}
+              </button>
+              <button type="button" className="btn-ghost"
+                onClick={() => { setFile(null); setPreview(null); setError(''); }}>
+                Batal
+              </button>
+            </div>
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-// ─── DOKUMEN ──────────────────────────────────────────────────────────────────
-function DokumenView({ docs, ships, loading, onSelect }: {
-  docs: DocumentWithStatus[]; ships: Ship[]; loading: boolean;
-  onSelect: (d: DocumentWithStatus) => void;
-}) {
-  const [q, setQ] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
-  const [shipFilter, setShipFilter] = useState('');
-  const types = Array.from(new Set(docs.map((d) => d.jenis)));
-
-  const filtered = docs.filter((d) => {
-    const needle = q.toLowerCase();
-    const matchQ = !q
-      || (d.crew?.name ?? '').toLowerCase().includes(needle)
-      || (d.nomor ?? '').toLowerCase().includes(needle)
-      || d.jenis.toLowerCase().includes(needle)
-      || (d.crew?.ships?.name ?? '').toLowerCase().includes(needle);
-    const matchS = !statusFilter || d.status === statusFilter;
-    const matchT = !typeFilter || d.jenis === typeFilter;
-    const matchShip = !shipFilter || d.crew?.ship_id === shipFilter;
-    return matchQ && matchS && matchT && matchShip;
-  });
-
-  return (
-    <div>
-      <div className="section-eyebrow">SPEK-04 — SEMUA DOKUMEN</div>
-      <div className="toolbar">
-        <label className="form-label" htmlFor="doc-search" style={{ marginBottom: 0 }}>Cari</label>
-        <input
-          id="doc-search" className="search-input" placeholder="Nama crew / nomor / jenis / kapal…"
-          value={q} onChange={(e) => setQ(e.target.value)}
-        />
-        <label className="form-label" htmlFor="doc-ship" style={{ marginBottom: 0 }}>Kapal</label>
-        <select
-          id="doc-ship" className="mapping-select" value={shipFilter}
-          onChange={(e) => setShipFilter(e.target.value)}
-        >
-          <option value="">Semua Kapal</option>
-          {ships.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-        {(['EXPIRED', 'CRITICAL', 'WARN', 'SOON', 'OK'] as const).map((s) => (
-          <button
-            key={s} type="button"
-            className={`filter-btn${statusFilter === s ? ' on' : ''}`}
-            onClick={() => setStatusFilter(statusFilter === s ? '' : s)}
-          >
-            {statusLabel(s)}
-          </button>
-        ))}
-      </div>
-      {types.length > 0 && (
-        <div className="toolbar" style={{ marginTop: 0, marginBottom: 16 }}>
-          <button type="button" className={`filter-btn btn-sm${!typeFilter ? ' on' : ''}`} onClick={() => setTypeFilter('')}>Semua Jenis</button>
-          {types.map((t) => (
-            <button
-              key={t} type="button"
-              className={`filter-btn btn-sm${typeFilter === t ? ' on' : ''}`}
-              onClick={() => setTypeFilter(typeFilter === t ? '' : t)}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="panel">
-        <div className="panel-header">
-          <span className="panel-title">Daftar Dokumen</span>
-          <span className="doc-meta">{filtered.length} dari {docs.length} entri</span>
-        </div>
-        {loading ? (
-          Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="doc-row"><div className="skeleton" style={{ flex: 1, height: 20 }} /></div>
-          ))
-        ) : filtered.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-icon" aria-hidden="true">🗂</div>
-            <div className="empty-label">Tidak ada dokumen</div>
-          </div>
-        ) : (
-          filtered.map((doc) => (
-            <DocRow key={doc.id} doc={doc} onClick={() => onSelect(doc)} />
-          ))
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 
 // ─── KAPAL ────────────────────────────────────────────────────────────────────
-function KapalView({ ships, onDone }: { ships: Ship[]; onDone: () => void }) {
+function KapalView({ ships, docs, onDone, onShip }: {
+  ships: Ship[]; docs: DocumentWithStatus[]; onDone: () => void; onShip: (id: string) => void;
+}) {
   const [form, setForm] = useState({ name: '', flag: '', type: '' });
   const [editing, setEditing] = useState<Ship | null>(null);
   const [loading, setLoading] = useState(false);
@@ -711,100 +1245,92 @@ function KapalView({ ships, onDone }: { ships: Ship[]; onDone: () => void }) {
   }
 
   return (
-    <div>
-      <div className="section-eyebrow">SPEK-05 — KAPAL</div>
+    <>
+      <div className="greet"><div>
+        <h1>Kapal</h1>
+        <p>{ships.length} kapal terdaftar. Ketuk nama kapal untuk lihat dokumennya.</p>
+      </div></div>
       {error && <p className="error-banner" role="alert">{error}</p>}
-      <div className="panel" style={{ marginBottom: 24 }}>
-        <div className="panel-header">
-          <span className="panel-title">{editing ? `Ubah Kapal — ${editing.name}` : 'Tambah Kapal'}</span>
-        </div>
-        <form
-          onSubmit={save}
-          style={{ padding: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}
-        >
+
+      <div className="panel">
+        <h3>{editing ? `Ubah kapal — ${editing.name}` : 'Tambah kapal'}</h3>
+        <form onSubmit={save} className="ship-form" style={{ marginTop: 14 }}>
           <div className="form-group" style={{ marginBottom: 0 }}>
-            <label className="form-label" htmlFor="ship-name">Nama Kapal</label>
-            <input
-              id="ship-name" className="form-input" style={{ width: 220 }} required
-              value={form.name} placeholder="mis. MV Nusantara"
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-            />
+            <label className="form-label" htmlFor="ship-name">Nama kapal</label>
+            <input id="ship-name" className="form-input" required value={form.name}
+              placeholder="mis. KM Samudra Jaya"
+              onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </div>
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label className="form-label" htmlFor="ship-flag">Bendera</label>
-            <input
-              id="ship-flag" className="form-input" style={{ width: 140 }}
-              value={form.flag} placeholder="mis. Indonesia"
-              onChange={(e) => setForm({ ...form, flag: e.target.value })}
-            />
+            <input id="ship-flag" className="form-input" value={form.flag}
+              placeholder="mis. Indonesia"
+              onChange={(e) => setForm({ ...form, flag: e.target.value })} />
           </div>
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label className="form-label" htmlFor="ship-type">Tipe</label>
-            <input
-              id="ship-type" className="form-input" style={{ width: 160 }}
-              value={form.type} placeholder="mis. Bulk Carrier"
-              onChange={(e) => setForm({ ...form, type: e.target.value })}
-            />
+            <input id="ship-type" className="form-input" value={form.type}
+              placeholder="mis. Bulk carrier"
+              onChange={(e) => setForm({ ...form, type: e.target.value })} />
           </div>
-          <button type="submit" className="btn" disabled={loading}>
-            {editing ? 'Simpan' : '+ Tambah'}
-          </button>
-          {editing && (
-            <button
-              type="button" className="btn btn-outline"
-              onClick={() => { setEditing(null); setForm({ name: '', flag: '', type: '' }); }}
-            >
-              Batal
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="submit" className="btn-safety" disabled={loading}>
+              {editing ? 'Simpan' : 'Tambah'}
             </button>
-          )}
+            {editing && (
+              <button type="button" className="btn-ghost"
+                onClick={() => { setEditing(null); setForm({ name: '', flag: '', type: '' }); }}>
+                Batal
+              </button>
+            )}
+          </div>
         </form>
       </div>
 
       <div className="panel">
-        <div className="panel-header"><span className="panel-title">Daftar Kapal</span></div>
+        <h3>Daftar kapal</h3>
         {ships.length === 0 ? (
-          <div className="empty-state"><div className="empty-label">Belum ada kapal</div></div>
+          <p className="panel-sub" style={{ marginTop: 8 }}>Belum ada kapal.</p>
         ) : (
-          <div className="table-scroll">
-            <table>
-              <thead><tr><th>Nama</th><th>Bendera</th><th>Tipe</th><th><span className="visually-hidden">Aksi</span></th></tr></thead>
-              <tbody>
-                {ships.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.name}</td>
-                    <td>{s.flag ?? '-'}</td>
-                    <td>{s.type ?? '-'}</td>
-                    <td>
-                      <button
-                        type="button" className="btn btn-sm btn-outline" style={{ marginRight: 8 }}
-                        onClick={() => {
-                          setEditing(s);
-                          setForm({ name: s.name, flag: s.flag ?? '', type: s.type ?? '' });
-                        }}
-                      >
-                        Ubah
-                      </button>
-                      <button
-                        type="button" className="btn btn-sm"
-                        style={{ background: 'transparent', color: 'var(--red)', border: '1px solid var(--red)' }}
-                        onClick={() => del(s)}
-                      >
-                        Hapus
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div style={{ marginTop: 6 }}>
+            {ships.map((s) => {
+              const shipDocs = docs.filter((d) => d.crew?.ship_id === s.id);
+              const shipAlerts = shipDocs.filter(isAlert).length;
+              return (
+                <div key={s.id} className="ship-row">
+                  <div className="grow">
+                    <h4>{s.name}</h4>
+                    <p>
+                      {s.type ?? 'Kapal'}{s.flag ? ` · ${s.flag}` : ''} ·{' '}
+                      {shipDocs.length} dokumen
+                      {shipAlerts > 0 ? ` · ${shipAlerts} alert` : ''}
+                    </p>
+                  </div>
+                  <button type="button" className="btn-sm" onClick={() => onShip(s.id)}>
+                    Dokumen
+                  </button>
+                  <button type="button" className="btn-sm"
+                    onClick={() => {
+                      setEditing(s);
+                      setForm({ name: s.name, flag: s.flag ?? '', type: s.type ?? '' });
+                    }}>
+                    Ubah
+                  </button>
+                  <button type="button" className="btn-sm danger" onClick={() => del(s)}>
+                    Hapus
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
-    </div>
+    </>
   );
 }
 
-// ─── DOC MODAL ────────────────────────────────────────────────────────────────
-function DocModal({ doc, onClose, onDelete }: {
+// ─── SHEET DETAIL DOKUMEN (bahasa sertifikat) ─────────────────────────────────
+function DocSheet({ doc, onClose, onDelete }: {
   doc: DocumentWithStatus; onClose: () => void; onDelete: () => void;
 }) {
   const [error, setError] = useState('');
@@ -835,46 +1361,53 @@ function DocModal({ doc, onClose, onDelete }: {
     }
   }
 
-  const rows = [
-    { label: 'Nama Crew', value: doc.crew?.name ?? '-' },
-    { label: 'Kapal', value: doc.crew?.ships?.name ?? '-' },
-    { label: 'Jabatan', value: doc.crew?.jabatan ?? '-' },
-    { label: 'NIK', value: doc.crew?.nik ?? '-' },
-    { label: 'Jenis Dokumen', value: doc.jenis },
-    { label: 'Nomor', value: doc.nomor ?? '-' },
-    { label: 'Penerbit', value: doc.penerbit ?? '-' },
-    { label: 'Tanggal Terbit', value: formatDate(doc.terbit) },
-    { label: 'Berlaku Sampai', value: formatDate(doc.berlaku) },
-    { label: 'Sisa Waktu', value: daysLeftLabel(doc.days_left) },
-    { label: 'Keterangan', value: doc.ket ?? '-' },
-    { label: 'Sumber', value: doc.sumber ?? '-' },
+  const st = doc.status.toLowerCase();
+  const cells = [
+    { label: 'Nama kru', value: doc.crew?.name ?? '—' },
+    { label: 'Kapal', value: doc.crew?.ships?.name ?? '—' },
+    { label: 'Jabatan', value: doc.crew?.jabatan ?? '—' },
+    { label: 'NIK', value: doc.crew?.nik ?? '—' },
+    { label: 'Nomor dokumen', value: doc.nomor ?? '—' },
+    { label: 'Penerbit', value: doc.penerbit ?? '—' },
+    { label: 'Tanggal terbit', value: formatDate(doc.terbit) },
+    { label: 'Berlaku sampai', value: formatDate(doc.berlaku) },
+    { label: 'Keterangan', value: doc.ket ?? '—' },
+    { label: 'Sumber data', value: doc.sumber ?? '—' },
   ];
 
   return (
-    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={`Dokumen ${doc.jenis} ${doc.crew?.name ?? ''}`}>
-        <div className="modal-header">
-          <div className="modal-title">{doc.crew?.name ?? 'Dokumen'}</div>
-          <span className={`chip chip-${doc.status.toLowerCase()}`}>{statusLabel(doc.status)}</span>
+    <>
+      <div className="scrim" onClick={onClose} aria-hidden="true" />
+      <div className="sheet sheet-cert" role="dialog" aria-modal="true"
+        aria-label={`Dokumen ${doc.jenis} ${doc.crew?.name ?? ''}`}>
+        <div className="grab" aria-hidden="true" />
+        <div className="serial">
+          <span>NO. SERI {doc.nomor ?? '—'}</span>
+          <span>{(doc.penerbit ?? '').toUpperCase()}</span>
         </div>
-        <div className="modal-body">
-          {error && <p className="error-banner" role="alert">{error}</p>}
-          {rows.map((r) => (
-            <div key={r.label} className="spec-row">
-              <span className="spec-label">{r.label}</span>
-              <span className="spec-value">{r.value}</span>
+        <span className={`stamp ${st}`} aria-hidden="true">{STAMP_LABEL[doc.status]}</span>
+        <h3>{doc.jenis}</h3>
+        <p className="sheet-sub">
+          {doc.crew?.name ?? 'Tanpa nama'}
+          {doc.crew?.jabatan ? ` · ${doc.crew.jabatan}` : ''} — {alertReason(doc)}
+        </p>
+        {error && <p className="error-banner" role="alert" style={{ marginTop: 14 }}>{error}</p>}
+        <div className="detail-grid">
+          {cells.map((c) => (
+            <div key={c.label} className="cell">
+              <span>{c.label}</span><b>{c.value}</b>
             </div>
           ))}
         </div>
-        <div className="modal-footer">
-          <button type="button" className="btn btn-outline btn-sm" onClick={onClose} autoFocus>
+        <div className="sheet-actions">
+          <button type="button" className="btn-primary" onClick={onClose} autoFocus>
             Tutup
           </button>
-          <button type="button" className="btn btn-red btn-sm" onClick={handleDelete} disabled={deleting}>
-            {deleting ? 'Menghapus…' : 'Hapus'}
+          <button type="button" className="btn-danger" onClick={handleDelete} disabled={deleting}>
+            {deleting ? 'Menghapus…' : 'Hapus dokumen'}
           </button>
         </div>
       </div>
-    </div>
+    </>
   );
 }

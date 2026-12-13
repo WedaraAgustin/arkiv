@@ -7,16 +7,32 @@ Next.js 14 + Supabase (Postgres + Auth), deploy di Vercel.
 
 - Login email + password (Supabase Auth). Tanpa login tidak ada data yang tampil,
   dan semua API route memverifikasi token session di server.
-- Dashboard peringatan kedaluwarsa: KEDALUWARSA (< 0 hari), KRITIS (≤ 30 hari),
-  PERINGATAN (≤ 90 hari), SEGERA (≤ 180 hari), AMAN (selebihnya).
-- Daftar dokumen dengan cari (nama crew / nomor / jenis / kapal) dan filter
-  status, jenis, kapal.
+- Dashboard "Fleet Bento" (mobile-first, bottom nav di HP): hero dokumen
+  paling mendesak, strip kepadatan masa berlaku 6 bulan, ring kesehatan
+  per kapal, dan alert center.
+- Alert kedaluwarsa per jenis: paspor diperingatkan **6 bulan (180 hari)**
+  sebelum habis, dokumen lain **3 bulan (90 hari)** sebelum habis; yang
+  sudah lewat selalu alert. Badge jumlah alert di nav + tombol notifikasi
+  browser opsional (izin hanya diminta saat tombol diklik).
+  Status chip: LEWAT (< 0 hari), KRITIS (≤ 30), PERHATIAN (≤ 90),
+  SEGERA (≤ 180), AMAN (selebihnya).
+- Daftar dokumen sebagai kartu sertifikat (nomor seri, penerbit, stempel
+  status miring) dengan cari (nama crew / nomor / jenis / kapal), filter
+  "Akan kadaluwarsa" (jendela per jenis di atas), status, jenis, kapal,
+  dan pagination.
 - CRUD kapal. Menghapus kapal ikut menghapus crew + dokumennya (FK cascade).
 - Impor Excel (.xlsx, maks 5 MB, maks 5.000 baris) dengan pemetaan kolom:
   Nama Crew, Kapal, Jabatan, NIK, Jenis, Nomor, Penerbit, Terbit, Berlaku,
-  Keterangan. Kapal/crew yang sudah ada dipakai ulang (nama case-insensitive).
-  Mode "Ganti Semua" menyimpan data baru dulu, baru menghapus data lama —
-  kalau impor gagal, data lama tidak berubah.
+  Keterangan. Sebelum disimpan, sistem memeriksa setiap baris dan
+  menampilkan preview: format tanggal, data kosong di kolom penting
+  (nama/jenis/berlaku), duplikat di dalam file dan duplikat terhadap
+  database (nama + jenis + nomor, case-insensitive), lengkap dengan
+  ringkasan hitungan dan tanda per baris. Mengubah pemetaan kolom
+  mengulang pemeriksaan. Baris bermasalah dilewati + dilaporkan;
+  duplikat database dilewati pada mode Tambah. Kapal/crew yang sudah ada
+  dipakai ulang (nama case-insensitive). Mode "Ganti Semua" menyimpan
+  data baru dulu, baru menghapus data lama — kalau impor gagal atau tidak
+  ada baris valid, data lama tidak berubah.
 
 ## Schema database
 
@@ -63,7 +79,7 @@ lalu buat user seperti di atas.
 ## Test
 
 ```bash
-npm test        # parseDate + status kedaluwarsa (node:test, tanpa dependency baru)
+npm test        # parseDate, status, alert paspor/umum, pemeriksaan upload (node:test)
 npx tsc --noEmit
 npm run build
 ```

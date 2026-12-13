@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "tsc lib/parse.ts lib/utils.ts --outDir .test-dist --module commonjs --target es2020 --skipLibCheck && node --test tests/parse-status.test.cjs"
+    "test": "tsc lib/parse.ts lib/utils.ts lib/alerts.ts lib/upload-check.ts --outDir .test-dist --module commonjs --target es2020 --skipLibCheck && node --test tests/*.test.cjs"
   },
   "keywords": [],
   "author": "",

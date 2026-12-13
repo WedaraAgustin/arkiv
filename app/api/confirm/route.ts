@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { requireUser, jsonError } from '@/lib/auth';
-import { readSheet, cellText, MAX_FILE_BYTES } from '@/lib/excel';
-import { parseDate } from '@/lib/parse';
+import { readSheet, MAX_FILE_BYTES } from '@/lib/excel';
+import { analyzeRows } from '@/lib/upload-check';
+import { fetchExistingDocKeys } from '@/lib/db-keys';
 import type { ImportRole } from '@/lib/types';
 
 const ROLES: ImportRole[] = [
@@ -10,21 +11,8 @@ const ROLES: ImportRole[] = [
   'nomor', 'penerbit', 'terbit', 'berlaku', 'ket',
 ];
 const MAX_B64_CHARS = Math.ceil(MAX_FILE_BYTES / 3) * 4 + 4;
-const DEFAULT_SHIP = 'Tanpa Kapal';
 
-type Entry = {
-  row: number;
-  nama: string;
-  kapal: string;
-  jabatan: string | null;
-  nik: string | null;
-  jenis: string;
-  nomor: string | null;
-  penerbit: string | null;
-  terbit: string | null;
-  berlaku: string;
-  ket: string | null;
-};
+type Entry = import('@/lib/upload-check').CheckedEntry;
 
 function chunks<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -67,6 +55,7 @@ export async function POST(req: NextRequest) {
     roleToCol[role as ImportRole] = col;
   }
   if (!roleToCol.nama) return jsonError('Kolom nama crew wajib dipetakan.', 400);
+  if (!roleToCol.jenis) return jsonError('Kolom jenis dokumen wajib dipetakan.', 400);
   if (!roleToCol.berlaku) return jsonError('Kolom tanggal berlaku wajib dipetakan.', 400);
 
   const buffer = Buffer.from(file_b64, 'base64');
@@ -87,69 +76,51 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Validasi SEMUA baris dulu sebelum menyentuh database.
-  const skipped: { row: number; reason: string }[] = [];
-  const entries: Entry[] = [];
-  const seen = new Set<string>();
-
-  dataRows.forEach((row, ri) => {
-    const get = (role: ImportRole): unknown => {
-      const col = roleToCol[role];
-      if (!col) return null;
-      const ci = headers.indexOf(col);
-      return ci >= 0 ? row[ci] : null;
-    };
-    const nama = cellText(get('nama'));
-    if (!nama) { skipped.push({ row: ri + 2, reason: 'Nama crew kosong' }); return; }
-
-    const berlakuRaw = get('berlaku');
-    if (berlakuRaw === null || berlakuRaw === '') {
-      skipped.push({ row: ri + 2, reason: 'Tanggal berlaku kosong' });
-      return;
+  // Periksa SEMUA baris dulu sebelum menyentuh database, dengan logika
+  // yang sama persis dengan preview: tanggal invalid, kolom penting
+  // kosong (nama/jenis/berlaku), dan duplikat dalam file dilewati +
+  // dilaporkan. Duplikat terhadap database dilewati pada mode tambah;
+  // pada mode ganti data lama memang akan digantikan data baru ini.
+  let existingKeys: Set<string>;
+  try {
+    existingKeys = await fetchExistingDocKeys();
+  } catch (e) {
+    return jsonError(
+      `Gagal memeriksa duplikat di database: ${e instanceof Error ? e.message : 'error'}`,
+      500,
+    );
+  }
+  const checked = analyzeRows({ headers, dataRows, roleToCol, existingKeys });
+  const skipped = [...checked.skipped];
+  let entries = checked.entries;
+  if (mode === 'append') {
+    const kept: Entry[] = [];
+    for (const e of entries) {
+      if (e.duplicateInDb) {
+        skipped.push({ row: e.row, reason: 'Sudah ada di database (nama + jenis + nomor sama)' });
+      } else {
+        kept.push(e);
+      }
     }
-    const berlaku = parseDate(berlakuRaw);
-    if (!berlaku.iso || berlaku.invalid) {
-      skipped.push({ row: ri + 2, reason: `Tanggal berlaku tidak valid: ${berlakuRaw}` });
-      return;
-    }
-    const terbitRaw = get('terbit');
-    const terbit = parseDate(terbitRaw);
-    if (terbit.invalid) {
-      skipped.push({ row: ri + 2, reason: `Tanggal terbit tidak valid: ${terbitRaw}` });
-      return;
-    }
-
-    const entry: Entry = {
-      row: ri + 2,
-      nama,
-      kapal: cellText(get('kapal')) || DEFAULT_SHIP,
-      jabatan: cellText(get('jabatan')) || null,
-      nik: cellText(get('nik')) || null,
-      jenis: cellText(get('jenis')) || '-',
-      nomor: cellText(get('nomor')) || null,
-      penerbit: cellText(get('penerbit')) || null,
-      terbit: terbit.iso,
-      berlaku: berlaku.iso,
-      ket: cellText(get('ket')) || null,
-    };
-    const key = [
-      entry.kapal.toLowerCase(), entry.nama.toLowerCase(), entry.jenis.toLowerCase(),
-      entry.nomor ?? '', entry.berlaku,
-    ].join('|');
-    if (seen.has(key)) {
-      skipped.push({ row: ri + 2, reason: 'Duplikat dalam file' });
-      return;
-    }
-    seen.add(key);
-    entries.push(entry);
-  });
+    entries = kept;
+  }
+  skipped.sort((a, b) => a.row - b.row);
 
   if (entries.length === 0) {
-    // Terutama untuk replace: jangan hapus apa pun kalau tidak ada yang valid.
-    return NextResponse.json(
-      { error: 'Tidak ada baris valid untuk diimpor. Data lama tidak diubah.', inserted: 0, skipped },
-      { status: 400 },
-    );
+    if (mode === 'replace') {
+      // Jangan hapus apa pun kalau tidak ada baris valid.
+      return NextResponse.json(
+        {
+          error: 'Tidak ada baris valid untuk diimpor. Data lama tidak diubah.',
+          inserted: 0, skipped, summary: checked.summary,
+        },
+        { status: 400 },
+      );
+    }
+    // Mode tambah: tidak ada yang disimpan, laporkan apa adanya.
+    return NextResponse.json({
+      inserted: 0, skipped, summary: checked.summary,
+    });
   }
 
   const admin = getSupabaseAdmin();
@@ -271,6 +242,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     inserted: insertedIds.length,
     skipped,
+    summary: checked.summary,
     ...(warning ? { warning } : {}),
   });
 }

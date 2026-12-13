@@ -46,18 +46,34 @@ export type ColumnInfo = {
 };
 
 export type UploadIssue = {
-  type: 'missing_date' | 'invalid_date' | 'empty_required' | 'duplicate' | 'missing_name';
+  type:
+    | 'missing_date' | 'invalid_date' | 'empty_required'
+    | 'duplicate_file' | 'duplicate_db'
+    | 'missing_name' | 'missing_jenis';
   row: number;
   col: string;
   message: string;
 };
 
+/** Ringkasan hasil pemeriksaan file sebelum disimpan. */
+export type UploadSummary = {
+  total_rows: number;
+  /** Baris lolos pemeriksaan file (termasuk duplikat DB yang ditandai). */
+  valid_rows: number;
+  invalid_date_rows: number;
+  empty_rows: number;
+  duplicate_file_rows: number;
+  duplicate_db_rows: number;
+};
+
 export type UploadPreview = {
   columns: ColumnInfo[];
   issues: UploadIssue[];
+  issues_truncated?: boolean;
   preview_rows: ParsedRow[];
   total_rows: number;
   mapping: Record<string, string>;
+  summary: UploadSummary;
 };
 
 export type AlertStatus = 'EXPIRED' | 'CRITICAL' | 'WARN' | 'SOON' | 'OK';
